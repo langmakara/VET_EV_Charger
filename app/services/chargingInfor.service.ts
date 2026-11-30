@@ -5,14 +5,15 @@ import {
   ABABridgeService,
   type ABADefaultAccResponse,
   type ABAGetDefaultAccPayload,
-  type ABAPaymentPayload
+  type ABAPaymentPayload,
+  type ABAPaymentStatusResponse
 } from '@/services/abaBridge'
 import { useVoucherInfinite } from '~/composables/queries/useVoucher'
 import { useCalculatePromotionMutation } from '~/composables/queries/usePromotion'
-import { useCreateSaleOrderAppTmpMutation, useVerifyPaymentMutation } from '~/composables/queries/useSaleOrder'
+import { useCreateSaleOrderAppTmpMutation } from '~/composables/queries/useSaleOrder'
 import { useStationPricePerKwhMutation } from '~/composables/queries/useStation'
 import { useKwhLabelsMutation, usePriceLabelsMutation } from '~/composables/queries/useLabel'
-import { useGeneratePaymentHashMutation } from '~/composables/queries/useAba'
+import { useCreateTopUpMutation, useTopUpStatusMutation } from '~/composables/queries/useAba'
 import { useWebSocket } from '~/composables/useChargintSocket'
 import type {
   VoucherDate,
@@ -20,7 +21,10 @@ import type {
   SaleOrderAppTmpData,
   PromotionCalculateParams,
   PromotionCalculateData,
-  LabelData
+  LabelData,
+  AbaTopUpData,
+  AbaTopUpStatusData,
+  AbaTopUpStatusParams
 } from '~/api/types'
 import { useABAMiniApp } from '@/composables/useNativeBridge'
 
@@ -724,109 +728,217 @@ export function useChargingInforService() {
   }
 
   // ==========================================
-  // doPayment — ABA Mini App Payment Flow
+  // ABA Mini App payment
   // ==========================================
+  // The VET backend charges a session from the customer's wallet (/sale-order/app-tmp checks
+  // the wallet balance). So "Pay with ABA" = top up the wallet with ABA, then start charging:
+  //
+  //   1. POST /aba-mini-app/wallet/top-up {amount}   -> PENDING top-up + signed doPayment
+  //   2. callHandler('doPayment', body.doPayment)    -> ABA PIN, debit
+  //   3. ABA getStatus (trigger only)                -> POST /aba-mini-app/wallet/top-up/status/{id}
+  //      The server verifies with ABA check-payment-status (ABA's Pushback and a 60 s job run the
+  //      same check). Poll until isFinal.
+  //   4. PAID -> handlePay(): POST /sale-order/app-tmp + START_SESSION + /charging
+  //
+  // getStatus is never treated as proof of payment. A top-up that is still unconfirmed is kept in
+  // sessionStorage and checked again before a new doPayment, so the user is not charged twice.
   const { executePayment, paymentStatus } = useABAMiniApp()
-  const generatePaymentHashMutation = useGeneratePaymentHashMutation()
-  const verifyPaymentMutation = useVerifyPaymentMutation()
+  const createTopUpMutation = useCreateTopUpMutation()
+  const topUpStatusMutation = useTopUpStatusMutation()
+
+  const TOPUP_STATUS = { PENDING: 1, PAID: 2, FAILED: 3, CANCELLED: 4, EXPIRED: 5, MISMATCH: 6 } as const
+  const ABA_STATE_NOT_FOUND = 2002
+  const POLL_INTERVAL_MS = 2500
+  const POLL_MAX_MS = 2 * 60 * 1000
+  const PENDING_TOPUP_KEY = 'vet_ev_aba_pending_topup'
 
   // Payment state exposed to UI
   const isVerifyingPayment = ref(false)
   const paymentVerifyResult = ref<'success' | 'processing' | 'failed' | null>(null)
-  const pendingOrderTxId = ref<string | undefined>(undefined)
 
-  /**
-   * Step 3: Called when ABA triggers getStatus listener with transactionId.
-   * This is ONLY a trigger — always call backend to verify via ABA Transaction Status API.
-   * Backend logic:
-   *   - If success  → fulfill order and mark Completed
-   *   - If verifying → keep in Verifying state, respond as processing
-   *   - If completed already → return success
-   */
-  const verifyPaymentWithBackend = async (abaTransactionId: string) => {
-    if (!abaTransactionId) return
-    isVerifyingPayment.value = true
-    paymentVerifyResult.value = null
+  const readPendingTopUp = (): string | null => {
+    if (typeof window === 'undefined') return null
     try {
-      console.log('[Payment] Verifying with backend, ABA transactionId:', abaTransactionId)
-      const res = await verifyPaymentMutation.mutateAsync({ transactionId: abaTransactionId })
-      const data = (res as any)?.data ?? (res as any)?.body?.data ?? (res as any)?.body
-      const status: string =
-        data?.status ?? (res as any)?.status ?? (res as any)?.body?.status ?? ''
+      return sessionStorage.getItem(PENDING_TOPUP_KEY)
+    } catch {
+      return null
+    }
+  }
+  const pendingTopUpId = ref<string | null>(readPendingTopUp())
+  const setPendingTopUp = (id: string | null) => {
+    pendingTopUpId.value = id
+    if (typeof window === 'undefined') return
+    try {
+      if (id) sessionStorage.setItem(PENDING_TOPUP_KEY, id)
+      else sessionStorage.removeItem(PENDING_TOPUP_KEY)
+    } catch {}
+  }
 
-      if (status === 'success' || status === 'completed' || (typeof status === 'boolean' && status)) {
-        paymentVerifyResult.value = 'success'
-        triggerToast('Payment successful!')
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-        const chargerUsername = getChargerUsername()
-        const plugId = getPlugId()
-        const internalTxId = data?.transactionId || pendingOrderTxId.value || abaTransactionId
-        const isFullCharge = selectedPreset.value === 'Full Charge' ? 1 : 0
-
-        // Deliver service ONLY after backend confirms payment via ABA Transaction Status API
-        sendSocketMessage({
-          command_type: 'START_SESSION',
-          evse_uid: chargerUsername,
-          transactionId: internalTxId,
-          isFullCharge,
-          paymentMethod: 1,
-          plug: plugId,
-          durations: 0,
-          totalKwh: totalKwh.value,
-          totalPrice: totalPrice.value,
-          actualKwh: 0
-        })
-
-        setTimeout(() => {
-          navigateTo({
-            path: '/charging',
-            query: {
-              transactionId: internalTxId,
-              chargerCode: chargerUsername,
-              plugId: String(plugId),
-              totalKwh: String(totalKwh.value || ''),
-              pricePerKwh: String(pricePerKwh.value || '')
-            }
-          })
-        }, 500)
-      } else if (status === 'failed' || (typeof status === 'boolean' && !status)) {
-        paymentVerifyResult.value = 'failed'
-        const msg = data?.message || (res as any)?.message || 'Payment failed. Please try again.'
-        triggerToast(msg)
-      } else {
-        // 'processing' / 'verifying' — backend is still waiting for ABA confirmation
-        paymentVerifyResult.value = 'processing'
-        triggerToast('Payment is being processed. Please wait...')
+  /** One status call. Returns the body, or null when the call failed (network / 5xx). */
+  const fetchTopUpStatus = async (
+    topUpId: string,
+    params: AbaTopUpStatusParams = {}
+  ): Promise<{ data: AbaTopUpStatusData | null; notFound: boolean }> => {
+    try {
+      const res: any = await topUpStatusMutation.mutateAsync({ transactionId: topUpId, params })
+      if (res?.header?.result === false) {
+        return { data: null, notFound: res?.header?.statusCode === 404 }
       }
-    } catch (err: any) {
-      console.error('[Payment] Backend verification error:', err)
-      paymentVerifyResult.value = 'processing'
-      triggerToast('Verifying payment... Please wait.')
-    } finally {
-      isVerifyingPayment.value = false
+      return { data: (res?.body ?? null) as AbaTopUpStatusData | null, notFound: false }
+    } catch (err) {
+      console.warn('[Payment] top-up status call failed:', err)
+      return { data: null, notFound: false }
     }
   }
 
-  // Watch ABA getStatus listener — fires when ABA notifies us after processing payment
+  /** Final status from the server (already verified with ABA). */
+  const onTopUpFinal = async (data: AbaTopUpStatusData) => {
+    setPendingTopUp(null)
+    switch (data.status) {
+      case TOPUP_STATUS.PAID:
+        paymentVerifyResult.value = 'success'
+        triggerToast('Payment successful!')
+        // Wallet is credited: create the charging order and start the session.
+        await handlePay()
+        return
+      case TOPUP_STATUS.MISMATCH:
+        paymentVerifyResult.value = 'failed'
+        triggerToast(
+          `Payment amount did not match. Please contact support. Ref: ${data.paymentReference || data.transactionId}`
+        )
+        return
+      case TOPUP_STATUS.CANCELLED:
+        paymentVerifyResult.value = 'failed'
+        triggerToast('Payment was cancelled.')
+        return
+      case TOPUP_STATUS.EXPIRED:
+        paymentVerifyResult.value = 'failed'
+        triggerToast('No payment was received. Please try again.')
+        return
+      default:
+        paymentVerifyResult.value = 'failed'
+        triggerToast('Payment failed. Please try again.')
+    }
+  }
+
+  let pollRun = 0
+
+  /**
+   * Called when ABA getStatus fires (or to resume a pending top-up).
+   * Polls the server, which verifies with ABA, until the top-up is final or the time is up.
+   */
+  const verifyPaymentWithBackend = async (getStatusData?: ABAPaymentStatusResponse | null) => {
+    const topUpId = pendingTopUpId.value
+    if (!topUpId) {
+      console.warn('[Payment] getStatus received but there is no pending top-up')
+      return
+    }
+    const run = ++pollRun
+    isVerifyingPayment.value = true
+    paymentVerifyResult.value = 'processing'
+    const startedAt = Date.now()
+    // getStatus data is sent once, for the server's support log only
+    let params: AbaTopUpStatusParams = getStatusData
+      ? {
+          transactionId: (getStatusData as any).transactionId || (getStatusData as any).transaction_id,
+          debitAmount: getStatusData.debitAmount,
+          debitCcy: getStatusData.debitCcy
+        }
+      : {}
+
+    try {
+      while (run === pollRun) {
+        const { data, notFound } = await fetchTopUpStatus(topUpId, params)
+        params = {}
+        if (notFound) {
+          setPendingTopUp(null)
+          paymentVerifyResult.value = 'failed'
+          triggerToast('Payment not found. Please try again.')
+          return
+        }
+        if (data?.isFinal) {
+          await onTopUpFinal(data)
+          return
+        }
+        if (Date.now() - startedAt >= POLL_MAX_MS) {
+          // Still not confirmed. Keep the top-up: it is checked again before any new payment,
+          // and the server credits the wallet by itself once ABA confirms.
+          paymentVerifyResult.value = null
+          triggerToast('Your payment is still being confirmed. Tap Pay again to check.')
+          return
+        }
+        await sleep(POLL_INTERVAL_MS)
+      }
+    } finally {
+      if (run === pollRun) isVerifyingPayment.value = false
+    }
+  }
+
+  /**
+   * Before a new doPayment: settle the previous unconfirmed top-up, so the user never pays twice.
+   * @returns true when the caller must stop (payment is being verified or charging was started).
+   */
+  const settlePendingTopUp = async (): Promise<boolean> => {
+    const topUpId = pendingTopUpId.value
+    if (!topUpId) return false
+    const { data, notFound } = await fetchTopUpStatus(topUpId)
+    if (notFound) {
+      setPendingTopUp(null)
+      return false
+    }
+    if (!data) {
+      triggerToast('Cannot check your last payment. Please check your connection and try again.')
+      return true
+    }
+    if (data.isFinal) {
+      if (data.status === TOPUP_STATUS.PAID) {
+        // Previous payment went through: the wallet already holds it.
+        await onTopUpFinal(data)
+        return true
+      }
+      setPendingTopUp(null)
+      return false
+    }
+    if (data.abaState === ABA_STATE_NOT_FOUND) {
+      // ABA has no payment for it (user closed the PIN screen): safe to start a new one.
+      // If it is paid later anyway, the server still credits the wallet.
+      setPendingTopUp(null)
+      return false
+    }
+    // ABA is still processing it (3000 / 5001 / not checked yet): wait for it.
+    triggerToast('Checking your last payment...')
+    await verifyPaymentWithBackend(null)
+    return true
+  }
+
+  // ABA getStatus listener: only a trigger. The server confirms with ABA.
   watch(paymentStatus, async (status) => {
     if (!status) return
     console.log('[Payment] ABA getStatus received:', status)
-    const abaTransactionId =
-      (status as any).transactionId || (status as any).transaction_id || ''
-    if (abaTransactionId) {
-      await verifyPaymentWithBackend(abaTransactionId)
-    } else {
-      console.warn('[Payment] getStatus received but no transactionId in payload:', status)
-      triggerToast('Payment received — awaiting confirmation.')
+    await verifyPaymentWithBackend(status)
+  })
+
+  // Web view reloaded after paying: tell the user, but never auto-start a charger here.
+  onMounted(async () => {
+    const topUpId = pendingTopUpId.value
+    if (!topUpId) return
+    const { data, notFound } = await fetchTopUpStatus(topUpId)
+    if (notFound || (data?.isFinal && data.status !== TOPUP_STATUS.PAID)) {
+      setPendingTopUp(null)
+    } else if (data?.isFinal && data.status === TOPUP_STATUS.PAID) {
+      setPendingTopUp(null)
+      triggerToast('Your last ABA payment was added to your wallet.')
+    } else if (data && data.abaState === ABA_STATE_NOT_FOUND) {
+      setPendingTopUp(null)
     }
   })
 
   /**
-   * PaymentTrigger — full ABA Mini App payment flow:
-   *
-   * Step 1: Create/reuse a pending order on backend → get orderId (used as `account`)
-   * Step 2: Get hash from backend API and call doPayment
-   * Step 3: ABA notifies via getStatus listener → verifyPaymentWithBackend()
+   * PaymentTrigger — Pay with ABA:
+   * settle any unconfirmed top-up, create a top-up, open ABA doPayment.
+   * The getStatus listener then verifies through the server and starts charging when PAID.
    */
   const PaymentTrigger = async (useDefault: boolean = false) => {
     const chargerUsername = getChargerUsername()
@@ -842,78 +954,32 @@ export function useChargingInforService() {
       return
     }
 
+    if (isVerifyingPayment.value || createTopUpMutation.isPending.value) return
+
     try {
-      // ── Step 1: Create a pending order on backend ──────────────────────────
-      const discountPct = Number(calculatedDiscountPercent.value ?? 0)
-      const voucherId = Number(selectedVoucher.value?.voucherId ?? 0)
+      if (await settlePendingTopUp()) return
 
-      const orderParams: CreateSaleOrderAppTmpParams = {
-        chargerUsername,
-        plugId,
-        paymentMethod: 1, // ABA PAY
-        discountPercentage: discountPct,
-        discount: discountAmount.value,
-        voucherId,
-        membershipRedeemId: Number(pointsApplied.value ?? 0),
-        totalKwh: totalKwh.value,
-        totalPrice: subTotal.value,
-        grandTotalPrice: totalPrice.value
-      }
-
-      triggerToast('Creating order...')
-      const orderRes = await createTempOrder.mutateAsync(orderParams)
-
-      const orderSuccess =
-        orderRes?.body?.status ?? (orderRes as any)?.status ?? orderRes?.success
-      if (orderSuccess === false) {
-        const errorMsg =
-          orderRes?.body?.message || (orderRes as any)?.message || 'Failed to create order'
-        triggerToast(errorMsg)
+      // Nothing to pay (e.g. fully covered by a voucher): charge from the wallet directly.
+      const amount = Math.ceil(Number(totalPrice.value) || 0)
+      if (amount <= 0) {
+        await handlePay()
         return
       }
 
-      const orderData: SaleOrderAppTmpData | undefined =
-        (orderRes as any)?.data ?? orderRes?.body?.data ?? (orderRes as any)?.body
-
-      // orderId is used as the unique `account` field in doPayment per ABA spec.
-      // Falls back to transactionId if backend does not yet return orderId.
-      const orderId = String(
-        orderData?.orderId ?? orderData?.id ?? orderData?.transactionId ?? ''
-      )
-      const internalTxId = orderData?.transactionId
-      pendingOrderTxId.value = internalTxId
-
-      if (!orderId) {
-        triggerToast('Failed to get order ID from server')
+      // ── Step 1: create the top-up; the server signs the doPayment payload ──
+      triggerToast('Creating payment...')
+      const res: any = await createTopUpMutation.mutateAsync({ amount })
+      if (res?.header?.result === false) {
+        triggerToast(res?.header?.errorText || 'Failed to create payment')
         return
       }
-
-      console.log('[Payment] Order created — orderId:', orderId, 'internalTxId:', internalTxId)
-
-      // ── Step 2: Get hash from server API and call doPayment ────────────────
-      const stringifiedAmount = totalPrice.value.toFixed(2)
-      const currency = accountCurrency.value || 'KHR'
-
-      let paymentHash = orderData?.hash || ''
-      if (!paymentHash) {
-        const hashRes = await generatePaymentHashMutation.mutateAsync({
-          account: orderId,
-          amount: stringifiedAmount,
-          currency: currency as 'USD' | 'KHR'
-        })
-        const hashData = (hashRes as any)?.data ?? hashRes?.body?.data
-        paymentHash =
-          hashData?.hash ||
-          (typeof hashData === 'string' ? hashData : (hashRes as any)?.hash || '')
-      }
-
-      if (!paymentHash) {
-        triggerToast('Failed to generate payment hash')
+      const topUp = res?.body as AbaTopUpData | undefined
+      if (!topUp?.transactionId || !topUp?.doPayment?.additionalKey?.hash) {
+        triggerToast('Failed to create payment')
         return
       }
-
-      console.log('[Payment] doPayment payload — account (orderId):', orderId, 'amount:', stringifiedAmount, 'currency:', currency)
-      console.log('[Payment] hash:', paymentHash)
+      setPendingTopUp(topUp.transactionId)
+      console.log('[Payment] top-up created:', topUp.transactionId, topUp.doPayment.amount, topUp.doPayment.currency)
 
       // Store session info for charging page
       if (typeof window !== 'undefined') {
@@ -921,21 +987,14 @@ export function useChargingInforService() {
         if (pricePerKwh.value) sessionStorage.setItem('vet_ev_price_per_kwh', String(pricePerKwh.value))
       }
 
-      const paymentPayload: ABAPaymentPayload = {
-        amount: stringifiedAmount,
-        account: orderId,              // ← orderId per ABA Mini App spec
-        currency: currency as 'USD' | 'KHR',
-        useDefault: useDefault,
-        additionalKey: { hash: paymentHash }
-      }
-
-      // ── Step 3: Trigger ABA native payment overlay ─────────────────────────
-      // After user completes PIN, ABA calls getStatus listener → verifyPaymentWithBackend()
+      // ── Step 2: open ABA. Every signed field is passed unchanged. ──
+      // useDefault is not part of the hash, so the UI choice is kept.
+      const paymentPayload: ABAPaymentPayload = { ...topUp.doPayment, useDefault }
       triggerToast('Opening ABA payment...')
       paymentStatus.value = null
       paymentVerifyResult.value = null
       await executePayment(paymentPayload)
-
+      // ── Step 3 happens in the getStatus watcher above. ──
     } catch (err: any) {
       console.error('[Payment] PaymentTrigger error:', err)
       triggerToast(err?.message || 'Payment failed')

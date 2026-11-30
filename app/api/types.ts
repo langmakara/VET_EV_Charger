@@ -452,20 +452,6 @@ export interface SaleOrderAppTmpData {
   [key: string]: any;
 }
 
-// POST /sale-order/verify  (triggered by ABA getStatus or Pushback)
-export interface VerifyPaymentParams {
-  transactionId: string; // ABA payment transactionId from getStatus
-  [key: string]: any;
-}
-
-export interface VerifyPaymentData {
-  status?: 'success' | 'processing' | 'failed' | string;
-  orderId?: number | string;
-  transactionId?: string;
-  message?: string;
-  [key: string]: any;
-}
-
 // POST /promotion/calculate
 export interface PromotionCalculateParams {
   chargerUserName: string;
@@ -502,20 +488,57 @@ export interface LabelPointData {
   [key: string]: any;
 }
 
-// POST /aba-mini-app/payment/hash
-export interface AbaPaymentHashParams {
-  account?: string;
-  amount: number | string;
-  currency?: 'KHR' | 'USD';
-  [key: string]: any;
+// POST /aba-mini-app/wallet/top-up
+export interface AbaTopUpParams {
+  /** Amount in the server's pay currency (aba.miniapp.currency, KHR by default). */
+  amount: number;
 }
 
-export interface AbaPaymentHashData {
-  hash?: string;
-  amount?: string;
-  account?: string;
+/** Signed by the server. Pass AS-IS to callHandler('doPayment', ...). Do not reformat any field. */
+export interface AbaDoPayment {
+  amount: string;
+  account: string;
+  currency: 'KHR' | 'USD';
+  vendorId?: string;
+  useDefault: boolean;
+  additionalKey: { hash: string };
+}
+
+export interface AbaTopUpData {
+  /** VET top-up id = ABA `account` / `invoice`. Use it to check the status. */
+  transactionId: string;
+  status: number;
+  statusName: string;
+  walletAmount?: number;
+  walletCurrency?: string;
+  doPayment: AbaDoPayment;
+}
+
+// POST /aba-mini-app/wallet/top-up/status/{transactionId}
+/** Optional: what ABA getStatus returned. Stored for support only, never trusted. */
+export interface AbaTopUpStatusParams {
+  transactionId?: string;
+  debitAmount?: string;
+  debitCcy?: string;
+}
+
+/** 1 PENDING, 2 PAID, 3 FAILED, 4 CANCELLED, 5 EXPIRED, 6 MISMATCH */
+export type AbaTopUpStatus = 1 | 2 | 3 | 4 | 5 | 6;
+
+export interface AbaTopUpStatusData {
+  transactionId: string;
+  status: AbaTopUpStatus;
+  statusName: string;
+  isFinal: boolean;
+  amount?: number;
   currency?: string;
-  [key: string]: any;
+  walletAmount?: number;
+  walletCurrency?: string;
+  abaState?: number;
+  abaPaymentStatus?: string;
+  paymentReference?: string;
+  paymentDate?: string;
+  walletBalance?: number;
 }
 
 // POST /aba-mini-app/auth/token

@@ -1,22 +1,39 @@
 import type { AxiosInstance } from 'axios'
 import type {
   ApiResponseWrapper,
-  AbaPaymentHashParams,
-  AbaPaymentHashData,
+  AbaTopUpParams,
+  AbaTopUpData,
+  AbaTopUpStatusParams,
+  AbaTopUpStatusData,
   AbaAuthTokenParams,
   AbaAuthTokenData
 } from '../types'
 
 export const abaApi = (http: AxiosInstance) => ({
   /**
-   * Generate hash for ABA doPayment
-   * Returns upperCase(sha256(upperCase(account + amount + currency + secretKey)))
-   * with amount formatted to 2 decimals.
-   * POST /aba-mini-app/payment/hash
+   * Create a PENDING wallet top-up and get the signed doPayment payload.
+   * The server decides account (= its transactionId), amount (2 decimals), currency
+   * and vendorId, and signs the hash with the ABA secret key.
+   * Pass `body.doPayment` AS-IS to callHandler('doPayment', ...).
+   * POST /aba-mini-app/wallet/top-up
    */
-  generatePaymentHash: (params: AbaPaymentHashParams) =>
+  createTopUp: (params: AbaTopUpParams) =>
     http
-      .post<ApiResponseWrapper<AbaPaymentHashData>>('/aba-mini-app/wallet/top-up', params)
+      .post<ApiResponseWrapper<AbaTopUpData>>('/aba-mini-app/wallet/top-up', params)
+      .then((r) => r.data),
+
+  /**
+   * Check a top-up. While PENDING the server calls ABA check-payment-status and
+   * credits the wallet once when ABA confirms. Poll until `isFinal` is true.
+   * The body (getStatus data) is stored for support only and never trusted.
+   * POST /aba-mini-app/wallet/top-up/status/{transactionId}
+   */
+  getTopUpStatus: (transactionId: string, params: AbaTopUpStatusParams = {}) =>
+    http
+      .post<ApiResponseWrapper<AbaTopUpStatusData>>(
+        `/aba-mini-app/wallet/top-up/status/${encodeURIComponent(transactionId)}`,
+        params
+      )
       .then((r) => r.data),
 
   /**
@@ -32,4 +49,3 @@ export const abaApi = (http: AxiosInstance) => ({
 })
 
 export const AbaApi = abaApi
-
