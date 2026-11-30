@@ -240,6 +240,10 @@ export interface ChargingStatusData {
   isCharging: number; // 1 = charging, 0 = not charging
   estTime: string;
   battery: string;
+  /** Active session (only when isCharging = 1) */
+  chargerUsername?: string;
+  transactionId?: string;
+  gunId?: number;
   [key: string]: any;
 }
 

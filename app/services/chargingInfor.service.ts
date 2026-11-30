@@ -673,21 +673,13 @@ export function useChargingInforService() {
         (res as any)?.data ?? res?.body?.data ?? (res as any)?.body
 
       const txId = data?.transactionId
-      const isFullCharge = selectedPreset.value === 'Full Charge' ? 1 : 0
-
-      // Send START_SESSION command via WebSocket upon order creation
-      sendSocketMessage({
-        command_type: 'START_SESSION',
-        evse_uid: chargerUsername,
-        transactionId: txId,
-        isFullCharge,
-        paymentMethod: 1,
-        plug: plugId,
-        durations: 0,
-        totalKwh: totalKwh.value,
-        totalPrice: totalPrice.value,
-        actualKwh: 0
-      })
+      if (!txId) {
+        triggerToast('Failed to get the order from the server')
+        return
+      }
+      // START_SESSION is sent by the charging page once its STOMP connection is up
+      // (?start=1), like the Flutter app. Sending it here was lost when this page closed
+      // before the socket had connected.
 
       const message =
         res?.body?.message ?? (res as any)?.message ?? 'Sales order created successfully'
@@ -703,18 +695,22 @@ export function useChargingInforService() {
         }
       }
 
-      setTimeout(() => {
-        navigateTo({
-          path: '/charging',
-          query: {
-            transactionId: txId,
-            chargerCode: chargerUsername,
-            plugId: String(plugId),
-            totalKwh: String(totalKwh.value || ''),
-            pricePerKwh: String(pricePerKwh.value || '')
-          }
-        })
-      }, 1000)
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem('vet_ev_transaction_id', String(txId))
+      }
+
+      navigateTo({
+        path: '/charging',
+        query: {
+          start: '1',
+          transactionId: txId,
+          chargerCode: chargerUsername,
+          gunId: String(plugId),
+          plugId: String(plugId),
+          totalKwh: String(totalKwh.value || ''),
+          pricePerKwh: String(pricePerKwh.value || '')
+        }
+      })
     } catch (err: any) {
       const errMsg = err?.message || 'Failed to create sales order'
       triggerToast(errMsg)

@@ -334,7 +334,11 @@ export default {
     "stopConfirmTitle": "បញ្ឈប់ការសាកថ្ម",
     "stopConfirmMessage": "តើអ្នកពិតជាចង់បញ្ឈប់ដំណើរការសាកថ្មមែនទេ?",
     "fullyChargedTitle": "សាកថ្មពេញហើយ!",
-    "fullyChargedMessage": "សូមដកក្បាលសាកចេញមុនពេលចេញដំណើរ។<br>សូមអរគុណ។"
+    "fullyChargedMessage": "សូមដកក្បាលសាកចេញមុនពេលចេញដំណើរ។<br>សូមអរគុណ។",
+    "connecting": "កំពុងភ្ជាប់ទៅឧបករណ៍សាក...",
+    "waitingForCharger": "កំពុងរង់ចាំឧបករណ៍សាកចាប់ផ្តើម...",
+    "noActiveSession": "មិនមានការសាកថ្មកំពុងដំណើរការទេ។",
+    "stopping": "កំពុងបញ្ឈប់"
   },
   "sessionSummary": {
     "chargingStopped": "ការសាកថ្មត្រូវបានបញ្ឈប់",
@@ -343,7 +347,11 @@ export default {
     "finalChargingCost": "ថ្លៃសាកថ្មជាក់ស្តែង",
     "unusedAmount": "ទឹកប្រាក់នៅសល់",
     "estimatedFinalCost": "តម្លៃសរុបចុងក្រោយ",
-    "backToHomescreen": "ត្រឡប់ទៅទំព័រដើម"
+    "backToHomescreen": "ត្រឡប់ទៅទំព័រដើម",
+    "transactionId": "លេខប្រតិបត្តិការ",
+    "energyCharged": "ថាមពលបានសាក",
+    "timeCharged": "រយៈពេលសាក",
+    "settling": "ចំនួនទឹកប្រាក់ចុងក្រោយនឹងបង្ហាញនៅពេលឧបករណ៍សាកបិទវគ្គសាក។"
   },
   "chargingHistory": {
     "sessionDetail": "ព័ត៌មានលម្អិតការសាកថ្ម",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+  import { ref, computed, watch } from 'vue'
   import {
     IonPage,
     IonContent,
@@ -10,247 +10,188 @@
     IonCard,
     IonCardContent,
     IonButton,
-    useBackButton
+    IonSpinner
   } from '@ionic/vue'
+  import { useQueryClient } from '@tanstack/vue-query'
   import Icon from '~/components/Icon/icon.vue'
   import AlertComponent from '~/components/Modal/AlertComponent.vue'
-  import {
-    useWebSocket,
-    type OcpiCommandPayload,
-    type OcpiMeterValuesPayload
-  } from '~/composables/useChargintSocket'
+  import { useChargingSession } from '~/composables/useChargingSession'
   import { useRoute, navigateTo } from '#app'
-  import { onBeforeRouteLeave } from 'vue-router'
-  import { formatMins, formatSeconds } from '~/utils/formatters'
+  import { formatSeconds } from '~/utils/formatters'
   import { useStationPricePerKwhQuery } from '~/composables/queries'
+  import { useChargingStatusQuery } from '~/composables/queries/useProfile'
+  import { queryKeys } from '~/composables/queries/keys'
 
+  // Live charging screen. Same flow as the Flutter app (EvDetailChargingController):
+  //  - opened right after paying with ?start=1 -> sends START_SESSION once
+  //  - opened from the home card (no query)    -> resumes the active session from /profile/charging-status
+  //  - shows meter values for this gun only, Stop sends STOP_SESSION and waits up to 5 s
   const route = useRoute()
+  const queryClient = useQueryClient()
 
-  // 1. Session & Charger identifiers
-  const chargerCode = computed(() => {
-    return String(
-      route.query.chargerCode ||
-        route.query.chargerUsername ||
-        (typeof window !== 'undefined' ? sessionStorage.getItem('vet_ev_charger_username') : '')
-    )
-  })
-
-  const transactionId = computed(() => {
-    return String(
-      route.query.transactionId ||
-        (typeof window !== 'undefined' ? sessionStorage.getItem('vet_ev_transaction_id') : '') ||
-        ''
-    )
-  })
-
-  const plugId = computed(() => {
-    return Number(
-      route.query.plugId ||
-        (typeof window !== 'undefined' ? sessionStorage.getItem('vet_ev_plug_id') : '')
-    )
-  })
-
-  // Station Price Per kWh from API
-  const priceParams = computed(() => ({
-    chargerUserName: chargerCode.value,
-    plugId: plugId.value
-  }))
-
-  const { data: pricePerKwhData } = useStationPricePerKwhQuery(priceParams)
-
-  const pricePerKwh = computed(() => {
-    const res: any = pricePerKwhData.value?.data ?? pricePerKwhData.value?.body?.data
-    const rate = res?.pricePerKwh ?? res?.price_per_kwh
-    if (rate != null && Number(rate) > 0) {
-      return Number(rate)
+  const readSession = (key: string) => {
+    if (typeof window === 'undefined') return ''
+    try {
+      return sessionStorage.getItem(key) || ''
+    } catch {
+      return ''
     }
-    const fromQuery = Number(route.query.pricePerKwh)
-    if (!isNaN(fromQuery) && fromQuery > 0) {
-      return fromQuery
-    }
-    if (typeof window !== 'undefined') {
-      const stored = Number(sessionStorage.getItem('vet_ev_price_per_kwh'))
-      if (!isNaN(stored) && stored > 0) {
-        return stored
-      }
-    }
-    return 0
-  })
-
-  const startSessionData = ref<OcpiCommandPayload | null>(null)
-
-  const targetKwh = computed(() => {
-    const fromSocket = Number(startSessionData.value?.totalKwh)
-    if (!isNaN(fromSocket) && fromSocket > 0) {
-      return fromSocket
-    }
-    const fromQuery = Number(route.query.totalKwh)
-    if (!isNaN(fromQuery) && fromQuery > 0) {
-      return fromQuery
-    }
-    if (typeof window !== 'undefined') {
-      const stored = Number(sessionStorage.getItem('vet_ev_total_kwh'))
-      if (!isNaN(stored) && stored > 0) {
-        return stored
-      }
-    }
-    return 0
-  })
-
-  // 2. WebSocket Connection for live OCPI telemetry
-  const config = useRuntimeConfig()
-  const webSocketUrl = config.public.webSocketUrl || 'qacltom.udaya-tech.com'
-  const wsUrl =
-    webSocketUrl.startsWith('ws://') || webSocketUrl.startsWith('wss://')
-      ? webSocketUrl
-      : `wss://${webSocketUrl}/OCPI/ws`
-
-  const {
-    data: socketData,
-    status: socketStatus,
-    send
-  } = useWebSocket(wsUrl, {
-    evseUid: chargerCode,
-    username: chargerCode
-  })
-
-  // 3. Telemetry State from WebSocket
-  const meterValues = ref<OcpiMeterValuesPayload | null>(null)
-  const isCharging = ref(false)
-  const batteryProgress = ref(0) // State of Charge (soc) 0 - 100%
-
-  // Listen to WebSocket messages (START_SESSION, MeterValues, STOP_SESSION)
-  watch(
-    socketData,
-    (msg) => {
-      if (!msg || typeof msg !== 'object') return
-
-      console.log('[Charging Page] OCPI command received:', msg)
-
-      switch (msg.command_type) {
-        case 'START_SESSION':
-          isCharging.value = true
-          startSessionData.value = msg
-          if (msg.totalKwh !== undefined && msg.totalKwh !== null) {
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem('vet_ev_total_kwh', String(msg.totalKwh))
-            }
-          }
-          if (msg.transactionId) {
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem('vet_ev_transaction_id', String(msg.transactionId))
-            }
-          }
-          break
-
-        case 'MeterValues':
-          isCharging.value = true
-          meterValues.value = msg
-          if (msg.soc !== undefined && msg.soc !== null) {
-            batteryProgress.value = Math.min(100, Math.max(0, Number(msg.soc)))
-          }
-          break
-
-        case 'STOP_SESSION':
-          isCharging.value = false
-          navigateTo('/session_summary')
-          break
-      }
-    },
-    { immediate: true }
-  )
-
-  // Estimated Time Remaining
-  const estimatedTimeText = computed(() => {
-    const rem = meterValues.value?.remaining
-    if (rem !== undefined && rem !== null) {
-      return formatSeconds(Number(rem), '0 mins')
-    }
-    return '0 mins'
-  })
-
-  // Time Elapsed
-  const timeElapsedText = computed(() => {
-    const dur = meterValues.value?.duration
-    if (dur !== undefined && dur !== null) {
-      return formatSeconds(Number(dur), '0s')
-    }
-    return '0s'
-  })
-
-  // Voltage (V)
-  const voltageValue = computed(() => {
-    return Number(meterValues.value?.voltage ?? meterValues.value?.v ?? 0)
-  })
-
-  const voltageText = computed(() => {
-    return `${voltageValue.value} V`
-  })
-
-  // Current (A) - calculated as W / V if not supplied directly
-  const currentText = computed(() => {
-    if (meterValues.value?.current != null) {
-      return `${Math.round(Number(meterValues.value.current))} kw`
-    }
-    const watts = Number(meterValues.value?.w ?? 0)
-    if (watts > 0 && voltageValue.value > 0) {
-      return `${Math.round(watts / voltageValue.value)} kw`
-    }
-    return '0 kw'
-  })
-
-  // Energy: charged / target kWh
-  const energyText = computed(() => {
-    const charged = Number(
-      meterValues.value?.kwh ?? (meterValues.value?.wh ? meterValues.value.wh / 1000 : 0)
-    )
-    return `${charged.toFixed(2)} / ${targetKwh.value} kWh`
-  })
-
-  // Estimated Cost (KHR)
-  const estimatedCostText = computed(() => {
-    const charged = Number(meterValues.value?.kwh ?? 0)
-    const cost = Math.round(charged * pricePerKwh.value)
-    return `៛${cost.toLocaleString('en-US')}.00`
-  })
-
-  // 5. Alerts & Stop Flow
-  const isStopAlertOpen = ref(false)
-  const isFullyChargedAlertOpen = ref(false)
-
-  const handleStopConfirm = () => {
-    isStopAlertOpen.value = false
-
-    // Send STOP_SESSION command to WebSocket
-    send({
-      command_type: 'STOP_SESSION',
-      evse_uid: chargerCode.value,
-      transactionId: transactionId.value || meterValues.value?.transactionId || '001793717898332',
-      plug: plugId.value
-    })
-
-    navigateTo('/session_summary')
+  }
+  const writeSession = (key: string, value: string) => {
+    if (typeof window === 'undefined' || !value) return
+    try {
+      sessionStorage.setItem(key, value)
+    } catch {}
+  }
+  const clean = (v: unknown) => {
+    const str = String(v ?? '').trim()
+    return str && str !== 'undefined' && str !== 'null' ? str : ''
   }
 
+  // 1. Active session from the server (resume after reload / from the home card)
+  const fromQuery = {
+    transactionId: clean(route.query.transactionId),
+    chargerCode: clean(route.query.chargerCode || route.query.chargerUsername),
+    gunId: clean(route.query.gunId || route.query.plugId)
+  }
+  const needsActiveSession = !fromQuery.transactionId || !fromQuery.chargerCode
+  const { data: chargingStatusRes } = useChargingStatusQuery({ enabled: needsActiveSession })
+  const activeSession = computed<any>(() => {
+    const res: any = chargingStatusRes.value
+    const d = res?.body?.data ?? res?.data
+    return d?.isCharging === 1 ? d : null
+  })
+
+  const chargerCode = computed(
+    () => fromQuery.chargerCode || clean(activeSession.value?.chargerUsername) || clean(readSession('vet_ev_charger_username'))
+  )
+  const transactionId = computed(
+    () => fromQuery.transactionId || clean(activeSession.value?.transactionId) || clean(readSession('vet_ev_transaction_id'))
+  )
+  const gunId = computed(() =>
+    Number(fromQuery.gunId || activeSession.value?.gunId || readSession('vet_ev_plug_id') || 0)
+  )
+  // START_SESSION only when this page was opened right after a successful order
+  const startSession = computed(() => route.query.start === '1' && Boolean(fromQuery.transactionId))
+
   watch(
-    batteryProgress,
-    (newVal) => {
-      if (newVal >= 100) {
-        isFullyChargedAlertOpen.value = true
-      }
+    [transactionId, chargerCode, gunId],
+    ([tx, code, gun]) => {
+      writeSession('vet_ev_transaction_id', tx)
+      writeSession('vet_ev_charger_username', code)
+      if (gun) writeSession('vet_ev_plug_id', String(gun))
     },
     { immediate: true }
   )
+
+  // Station price per kWh (used when the charger does not send `rate`)
+  const priceParams = computed(() => ({ chargerUserName: chargerCode.value, plugId: gunId.value }))
+  const { data: pricePerKwhData } = useStationPricePerKwhQuery(priceParams)
+  const stationPricePerKwh = computed(() => {
+    const res: any = pricePerKwhData.value?.data ?? (pricePerKwhData.value as any)?.body?.data
+    const rate = Number(res?.pricePerKwh ?? res?.price_per_kwh)
+    if (rate > 0) return rate
+    const fromRoute = Number(route.query.pricePerKwh)
+    if (fromRoute > 0) return fromRoute
+    const stored = Number(readSession('vet_ev_price_per_kwh'))
+    return stored > 0 ? stored : 0
+  })
+
+  const targetKwh = computed(() => {
+    const fromRoute = Number(route.query.totalKwh)
+    if (fromRoute > 0) return fromRoute
+    const stored = Number(readSession('vet_ev_total_kwh'))
+    return stored > 0 ? stored : 0
+  })
+
+  // 2. STOMP session: metervalues + commands topics
+  const { meter, hasMeterData, sessionEnded, isStopping, status: socketStatus, stop } = useChargingSession({
+    chargerUsername: chargerCode,
+    transactionId,
+    gunId,
+    startSession
+  })
+
+  // 3. Display values (same formatting as the Flutter EvChargingData)
+  const batteryProgress = computed(() => (hasMeterData.value ? meter.value?.soc ?? 0 : 0))
+  const estimatedTimeText = computed(() =>
+    hasMeterData.value ? formatSeconds(meter.value?.remaining ?? 0, '0 mins') : '--'
+  )
+  const timeElapsedText = computed(() =>
+    hasMeterData.value ? formatSeconds(meter.value?.duration ?? 0, '0 mins') : '--'
+  )
+  const currentText = computed(() => {
+    if (!hasMeterData.value) return '--'
+    const w = meter.value?.w ?? 0
+    return w >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`
+  })
+  const voltageText = computed(() =>
+    hasMeterData.value && meter.value?.voltage != null ? `${meter.value.voltage} V` : '--'
+  )
+  const chargedKwh = computed(() => (hasMeterData.value ? meter.value?.kwh ?? 0 : 0))
+  const energyText = computed(() => {
+    const charged = chargedKwh.value.toFixed(2)
+    return targetKwh.value > 0 ? `${charged} / ${targetKwh.value} kWh` : `${charged} kWh`
+  })
+  const ratePerKwh = computed(() => (meter.value?.rate && meter.value.rate > 0 ? meter.value.rate : stationPricePerKwh.value))
+  const estimatedCost = computed(() => chargedKwh.value * ratePerKwh.value)
+  const estimatedCostText = computed(
+    () => `៛${estimatedCost.value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  )
+  const waitingText = computed(() => {
+    if (!chargerCode.value || !transactionId.value) return 'charging.noActiveSession'
+    if (socketStatus.value !== 'open') return 'charging.connecting'
+    return 'charging.waitingForCharger'
+  })
+
+  // 4. Stop flow
+  const isStopAlertOpen = ref(false)
+  const isFullyChargedAlertOpen = ref(false)
+  let leaving = false
+
+  const goToSummary = () => {
+    if (leaving) return
+    leaving = true
+    // Snapshot for the summary page (last meter values seen on this screen)
+    writeSession(
+      'vet_ev_last_session',
+      JSON.stringify({
+        transactionId: transactionId.value,
+        chargerCode: chargerCode.value,
+        kwh: chargedKwh.value,
+        duration: meter.value?.duration ?? 0,
+        soc: batteryProgress.value,
+        cost: estimatedCost.value,
+        rate: ratePerKwh.value
+      })
+    )
+    // Home card reads /profile/charging-status: refresh it (Flutter does the same on close)
+    queryClient.invalidateQueries({ queryKey: queryKeys.profile.chargingStatus() })
+    navigateTo({ path: '/session_summary', query: { transactionId: transactionId.value } })
+  }
+
+  const handleStopConfirm = async () => {
+    isStopAlertOpen.value = false
+    await stop()
+    goToSummary()
+  }
+
+  // Charger or server ended the session (unplugged, target reached, stopped elsewhere)
+  watch(sessionEnded, (ended) => {
+    if (ended && !isStopping.value) goToSummary()
+  })
+
+  watch(batteryProgress, (val) => {
+    if (val >= 100) isFullyChargedAlertOpen.value = true
+  })
 
   const handleFullyChargedConfirm = () => {
     isFullyChargedAlertOpen.value = false
-    navigateTo('/ev_charger')
+    goToSummary()
   }
 
   const circumference = 251.3
-  const progressOffset = computed(() => {
-    return circumference - (circumference * batteryProgress.value) / 100
-  })
+  const progressOffset = computed(() => circumference - (circumference * batteryProgress.value) / 100)
 
   const progressColor = computed(() => {
     if (batteryProgress.value <= 20) {
@@ -260,7 +201,6 @@
     }
     return '#A4C214' // Lime green for normal charging
   })
-
 </script>
 
 <template>
@@ -298,6 +238,15 @@
                 <span class="symbol">%</span>
               </ion-text>
             </span>
+          </ion-col>
+        </ion-row>
+
+        <ion-row v-if="!hasMeterData">
+          <ion-col size="12" class="ion-text-center">
+            <ion-text class="waiting-text">
+              <ion-spinner v-if="waitingText !== 'charging.noActiveSession'" name="dots" class="waiting-spinner" />
+              {{ $t(waitingText) }}
+            </ion-text>
           </ion-col>
         </ion-row>
 
@@ -416,10 +365,16 @@
             </ion-card>
           </ion-col>
           <ion-col size="3" class="stop-col ion-text-right">
-            <ion-button class="stop-button" expand="block" @click="isStopAlertOpen = true">
+            <ion-button
+              class="stop-button"
+              expand="block"
+              :disabled="isStopping || !transactionId"
+              @click="isStopAlertOpen = true"
+            >
               <span class="stop-button-content">
-                <Icon name="power" size="24px" color="#E53935" class="stop-icon" />
-                <ion-text class="stop-text">{{ $t('charging.stop') }}</ion-text>
+                <ion-spinner v-if="isStopping" name="crescent" color="danger" />
+                <Icon v-else name="power" size="24px" color="#E53935" class="stop-icon" />
+                <ion-text class="stop-text">{{ isStopping ? $t('charging.stopping') : $t('charging.stop') }}</ion-text>
               </span>
             </ion-button>
           </ion-col>
@@ -534,6 +489,19 @@
     font-size: 20px;
     font-weight: 600;
     margin-left: 4px;
+  }
+
+  .waiting-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 14px;
+    color: #8c99a8;
+  }
+
+  .waiting-spinner {
+    width: 20px;
+    height: 20px;
   }
 
   .estimated-time {
