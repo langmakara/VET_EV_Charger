@@ -5,9 +5,7 @@ import type {
   CreateSaleOrderAppTmpParams,
   SaleOrderAppTmpData,
   SaleOrderDetailData,
-  WalletTransactionData,
-  VerifyPaymentParams,
-  VerifyPaymentData
+  WalletTransactionData
 } from '../types'
 
 export const SaleOrderApi = (http: AxiosInstance) => ({
@@ -32,15 +30,5 @@ export const SaleOrderApi = (http: AxiosInstance) => ({
   createSaleOrder: (params: CreateSaleOrderAppTmpParams) =>
     http
       .post<ApiResponseWrapper<SaleOrderAppTmpData>>('/sale-order', params)
-      .then((r) => r.data),
-
-  /**
-   * Verify ABA payment result via backend.
-   * Triggered by both getStatus (frontend listener) and Pushback (backend webhook).
-   * Backend must call ABA Transaction Status API before marking order complete.
-   */
-  verifyPayment: (params: VerifyPaymentParams) =>
-    http
-      .post<ApiResponseWrapper<VerifyPaymentData>>('/sale-order/verify', params)
       .then((r) => r.data)
 })

@@ -80,7 +80,7 @@ export interface ABAPaymentPayload {
   amount: string;
   account: string;
   currency: 'USD' | 'KHR';
-  // vendorId: string;
+  vendorId?: string;
   useDefault: boolean;
   additionalKey: {
     hash: string;

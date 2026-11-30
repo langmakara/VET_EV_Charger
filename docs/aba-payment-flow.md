@@ -1,6 +1,13 @@
 # ABA Mini App Payment Flow
 
-This document describes the end-to-end payment flow for the **VET EV Charger** ABA Mini App, covering frontend checkout, ABA native bridge `doPayment`, `getStatus` trigger handling, and backend verification.
+How the **VET EV Charger** Mini App takes payment with ABA and starts a charging session.
+
+The VET backend charges a session from the customer's **wallet**: `POST /sale-order/app-tmp`
+refuses the order when the wallet balance is too low. So "Pay with ABA" means:
+**top up the wallet with ABA, then start charging from the wallet.**
+
+`getStatus` (frontend) and the Payment Pushback (backend) are **only triggers**. The wallet is
+credited only after the VET backend confirms the payment with ABA's Transaction Status API.
 
 ---
 
@@ -11,143 +18,96 @@ sequenceDiagram
     actor User
     participant UI as chargingInfor/index.vue
     participant Service as chargingInfor.service.ts
-    participant Bridge as useNativeBridge.ts / ABA App
-    participant Backend as Backend API
-    participant ABA_API as ABA Server
+    participant ABA as ABA Mobile (bridge)
+    participant API as VET API
+    participant GW as ABA API Gateway
 
-    User->>UI: Tap Pay / Select Account
+    User->>UI: Tap Pay / account card
     UI->>Service: PaymentTrigger(useDefault)
 
-    Note over Service,Backend: Step 1: Create / Reuse Pending Order
-    Service->>Backend: POST /sale-order/app-tmp
-    Backend-->>Service: { orderId, transactionId, hash? }
+    Note over Service,API: 0. Settle an unconfirmed top-up first (never pay twice)
+    Service->>API: POST /aba-mini-app/wallet/top-up/status/{pendingId}
 
-    Note over Service,Backend: Step 2: Get Payment Hash (if not returned in Step 1)
-    Service->>Backend: POST /aba-mini-app/wallet/top-up ({ account: orderId, amount, currency })
-    Backend-->>Service: { hash }
+    Note over Service,API: 1. Create the top-up
+    Service->>API: POST /aba-mini-app/wallet/top-up { amount }
+    API-->>Service: { transactionId, doPayment{amount, account, currency, vendorId, additionalKey.hash} }
 
-    Note over Service,Bridge: Step 3: Trigger ABA Native Payment
-    Service->>Bridge: executePayment({ account: orderId, amount, currency, useDefault, additionalKey: { hash } })
-    Bridge->>User: ABA PIN & debit screen
-    Bridge-->>Service: JS listener "getStatus"({ transactionId })
-    ABA_API-->>Backend: Payment Pushback webhook ({ transactionId })
+    Note over Service,ABA: 2. Pay
+    Service->>ABA: callHandler("doPayment", { ...doPayment, useDefault })
+    ABA->>User: PIN, debit
+    ABA-->>Service: getStatus({ transactionId, debitAmount, debitCcy })
+    ABA-->>API: Payment Pushback (server to server)
 
-    Note over UI,Backend: Step 4: Show Processing UI & Verify via Backend
-    Service->>UI: isVerifyingPayment = true (overlay + disabled button)
-    Service->>Backend: POST /sale-order/verify ({ transactionId })
-    Backend->>ABA_API: ABA Transaction Status API (using transactionId)
-    ABA_API-->>Backend: Confirmed status
+    Note over Service,GW: 3. Verify (server side), poll every 2.5 s up to 2 min
+    Service->>API: POST /aba-mini-app/wallet/top-up/status/{transactionId}
+    API->>GW: check-payment-status { invoice }
+    GW-->>API: state
+    API-->>Service: { status, isFinal, walletBalance }
 
-    alt status === "success" | "completed" | true
-        Backend-->>Service: { status: "success", transactionId }
-        Service->>Service: WebSocket START_SESSION + navigateTo('/charging')
-    else status === "processing" | "verifying"
-        Backend-->>Service: { status: "processing" }
-        Service->>UI: Keep processing state
-    else status === "failed" | false
-        Backend-->>Service: { status: "failed", message }
-        Service->>UI: Show error toast
+    alt status 2 PAID (wallet credited)
+        Service->>API: POST /sale-order/app-tmp
+        Service->>Service: WebSocket START_SESSION, go to /charging
+    else 3 FAILED / 4 CANCELLED / 5 EXPIRED / 6 MISMATCH
+        Service->>UI: error toast
+    else still PENDING after 2 min
+        Service->>UI: "still being confirmed" (top-up kept, re-checked on next Pay)
     end
 ```
 
 ---
 
-## Step-by-Step Flow
+## Step by step
 
-### 1. User Taps Pay (`app/pages/chargingInfor/index.vue`)
+### 0. Settle an unconfirmed top-up (`settlePendingTopUp`)
+The id of the last top-up is kept in `sessionStorage` (`vet_ev_aba_pending_topup`) until it is final.
+Before opening ABA again, its status is checked:
 
-- Tapping the account selector card calls `PaymentTrigger(false)`.
-- Tapping the **Pay** button calls `PaymentTrigger(true)`.
-- The Pay button is disabled while `isSubmittingOrder`, `isVerifyingPayment`, or `paymentVerifyResult === 'processing'`.
+| Server answer | Mini App does |
+|---|---|
+| PAID | Wallet already holds it → create the order and start charging, no new payment |
+| FAILED / CANCELLED / EXPIRED, or 404 | Forget it, start a new payment |
+| PENDING with `abaState` 2002 (ABA has no payment) | Forget it, start a new payment. If it is paid later, the server still credits the wallet |
+| PENDING otherwise (3000 processing, 5001 hold) | Wait for it (polling), no new payment |
 
-### 2. Create / Reuse Pending Order (`app/services/chargingInfor.service.ts`)
+### 1. Create the top-up
+`POST /aba-mini-app/wallet/top-up` with `{ amount }`, the total price rounded up to a whole KHR.
+The server creates a PENDING top-up and signs:
 
-- `PaymentTrigger()` validates that `chargerUsername` and `plugId` are present.
-- Calls `createTempOrder.mutateAsync(orderParams)` → `POST /sale-order/app-tmp` (`app/api/modules/saleOrder.api.ts`).
-- Extracts:
-  - `orderId`: `String(orderData?.orderId ?? orderData?.id ?? orderData?.transactionId ?? '')` — passed as `account` in `doPayment` per ABA's specification.
-  - `pendingOrderTxId`: `orderData?.transactionId` — stored as the internal order transaction reference for the charging session.
-
-> **Why `account = orderId`?**
-> In ABA's `doPayment` bridge API, `account` is the merchant's unique order reference ID (not the user's bank account number). It links the ABA payment to the pending order in the backend and prevents duplicate payments for the same order.
-
-### 3. Obtain Payment Hash from Server (`app/services/chargingInfor.service.ts`)
-
-- Formats `stringifiedAmount = totalPrice.value.toFixed(2)` and `currency = accountCurrency.value || 'KHR'`.
-- If `orderData?.hash` is already returned by `/sale-order/app-tmp`, it is used directly.
-- Otherwise, `PaymentTrigger()` calls `generatePaymentHashMutation.mutateAsync({ account: orderId, amount: stringifiedAmount, currency })` (`app/api/modules/aba.api.ts`).
-- Payment hashing is handled exclusively on the backend so the ABA payment secret key is never exposed in the frontend bundle.
-
-### 4. Launch ABA `doPayment` (`app/composables/useNativeBridge.ts`)
-
-- Stores `vet_ev_total_kwh` and `vet_ev_price_per_kwh` in `sessionStorage`.
-- Resets `paymentStatus.value = null` and `paymentVerifyResult.value = null`.
-- Calls `executePayment(paymentPayload)` which invokes the ABA native bridge `doPayment` handler:
-
-```ts
-{
-  amount: stringifiedAmount,
-  account: orderId,
-  currency: currency as 'USD' | 'KHR',
-  useDefault: useDefault,
-  additionalKey: {
-    hash: paymentHash
-  }
-}
+```
+hash = UPPER(SHA256(UPPER(account + amount + currency + secretKey)))
 ```
 
-### 5. Receive `getStatus` Trigger & Show Processing UI
+The secret key never reaches the app. If the total is 0 (fully discounted), ABA is skipped.
 
-- After the user enters their PIN and ABA debits the account, ABA notifies both sides:
-  - **Frontend:** Native bridge fires the `getStatus` event (`observeNativeEvent('getStatus', ...)` in `useABAMiniApp()`), setting `paymentStatus.value` with `{ transactionId, ... }`.
-  - **Backend:** ABA sends a Payment Pushback webhook with `transactionId`.
-- `watch(paymentStatus, ...)` in `chargingInfor.service.ts` extracts `abaTransactionId` (`status.transactionId || status.transaction_id`) and calls `verifyPaymentWithBackend(abaTransactionId)`.
-- While `isVerifyingPayment` is `true` or `paymentVerifyResult === 'processing'`, `chargingInfor/index.vue` displays a full-screen processing overlay (`payment-verifying-overlay` with `<ion-spinner>`) and sets the Pay button label to `"Verifying payment..."`.
+### 2. Open ABA `doPayment`
+`body.doPayment` is passed **unchanged** (only `useDefault` is set from the UI; it is not part of
+the hash). Reformatting `amount` (e.g. `12000.00` → `12000`) would break the hash.
 
-### 6. Backend Verification & Service Delivery (`verifyPaymentWithBackend`)
+### 3. Verify (`verifyPaymentWithBackend`)
+Triggered by `getStatus`. Calls `POST /aba-mini-app/wallet/top-up/status/{transactionId}` (sending
+the getStatus data once, for the server's support log) every 2.5 s until `isFinal`, for up to 2 min.
+The server calls ABA `check-payment-status` and credits the wallet once.
 
-> **Important:** `getStatus` and Payment Pushback are **only triggers**, not final confirmation. Service delivery (`START_SESSION`) only happens after the backend verifies the payment via ABA's Transaction Status API.
+| status | Meaning | Mini App does |
+|---|---|---|
+| 1 PENDING | Not confirmed yet | keep the processing overlay, poll |
+| 2 PAID | Wallet credited | `handlePay()`: `/sale-order/app-tmp`, `START_SESSION`, `/charging` |
+| 3 FAILED | ABA declined | "Payment failed" |
+| 4 CANCELLED | ABA cancelled | "Payment was cancelled" |
+| 5 EXPIRED | No payment after 30 min | "No payment was received" |
+| 6 MISMATCH | ABA amount ≠ signed amount | "Contact support" with the reference (not credited) |
 
-`verifyPaymentWithBackend(abaTransactionId)` calls `POST /sale-order/verify` with `{ transactionId: abaTransactionId }`:
-
-- **`status` is `'success'`, `'completed'`, or `true`:**
-  - Sets `paymentVerifyResult = 'success'` and shows `"Payment successful!"` toast.
-  - Sends WebSocket `START_SESSION` command with `internalTxId = data?.transactionId || pendingOrderTxId.value || abaTransactionId`.
-  - Navigates to `/charging` after 500 ms.
-- **`status` is `'failed'` or `false`:**
-  - Sets `paymentVerifyResult = 'failed'` and displays the failure toast.
-- **`status` is `'processing'` / `'verifying'` (or request error):**
-  - Sets `paymentVerifyResult = 'processing'` and keeps the processing UI/toast active.
-
----
-
-## API Contracts
-
-| Step                        | Endpoint                                                                                 | Request Payload                   | Expected Response                                                             |
-| --------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------------------------------- |
-| Create / reuse order        | `POST /sale-order/app-tmp`                                                             | `CreateSaleOrderAppTmpParams`   | `{ orderId, transactionId, hash? }`                                         |
-| Generate `doPayment` hash | `POST /aba-mini-app/wallet/top-up` *(verify path if `/aba-mini-app/payment/hash`)* | `{ account, amount, currency }` | `{ hash }`                                                                  |
-| Verify payment              | `POST /sale-order/verify`                                                              | `{ transactionId }`             | `{ status: 'success' \| 'processing' \| 'failed', transactionId?, message? }` |
+### Web view reloaded
+On mount, a stored top-up is checked once. If it was paid, the user is told it was added to the
+wallet. A charger is never started automatically on page load.
 
 ---
 
-## Backend Requirements
-
-For both the frontend `getStatus` trigger (`POST /sale-order/verify`) and ABA's **Payment Pushback** webhook:
-
-1. Call the **ABA Transaction Status API** using `transactionId`.
-2. If **success**: fulfill the order and mark it **Completed**.
-3. If **still verifying**: keep the order in **Verifying** state and respond as `processing`.
-4. If **already Completed**: return `success` idempotently.
-
----
-
-## Related Files
-
-- `app/pages/chargingInfor/index.vue` — Checkout UI, Pay button, and verification processing overlay.
-- `app/services/chargingInfor.service.ts` — `PaymentTrigger`, `paymentStatus` watcher, `verifyPaymentWithBackend`, and WebSocket `START_SESSION`.
-- `app/composables/useNativeBridge.ts` — `useABAMiniApp()` (`executePayment`, `getStatus` native event listener).
-- `app/api/modules/saleOrder.api.ts` — `createSaleOrderAppTmp`, `verifyPayment`.
-- `app/api/modules/aba.api.ts` — `generatePaymentHash`.
-- `app/composables/queries/useSaleOrder.ts` — `useCreateSaleOrderAppTmpMutation`, `useVerifyPaymentMutation`.
-- `app/api/types.ts` — `SaleOrderAppTmpData`, `VerifyPaymentParams`, `VerifyPaymentData`.
+## Notes
+- The amount is sent in the server's pay currency (`aba.miniapp.currency`, KHR by default).
+  The Mini App prices are in KHR, so keep the server on KHR.
+- `/sale-order/app-tmp` recalculates the price server-side. If its total is higher than the
+  app's estimate and the wallet does not cover the difference, it answers "Insufficient wallet
+  balance" after the top-up. The money stays in the wallet.
+- `/sale-order/verify` and `/aba-mini-app/payment/hash` no longer exist in the app: they were
+  never implemented by the backend.
