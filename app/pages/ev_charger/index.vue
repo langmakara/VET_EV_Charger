@@ -47,7 +47,7 @@
 
   const { userProfile } = useABAMiniApp()
   const defaultAvatar = '/vet-ev-charger/images/EVLogo.svg'
-  console.log("User Profile", userProfile.value)
+  console.log('User Profile', userProfile.value)
 
   const handleImageError = (event: Event) => {
     const target = event.target as HTMLImageElement
@@ -577,20 +577,22 @@
       <!-- News feed Section -->
       <SectionHeader :title="$t('evCharger.newsFeed')" @view-all="() => navigateTo('/newsFeed')" />
 
-      <div v-if="isNewsFeedLoading" class="ion-text-center ion-padding">
-        <ion-spinner name="crescent" color="primary"></ion-spinner>
+      <div>
+        <div v-if="isNewsFeedLoading" class="ion-text-center ion-padding station-loading">
+          <ion-spinner name="crescent" color="primary"></ion-spinner>
+        </div>
+        <ion-card class="news-card" v-for="news in NewFeed" :key="news.id">
+          <ion-item lines="none" class="news-item">
+            <ion-thumbnail slot="start" class="news-thumbnail">
+              <img :alt="news.title" :src="news.image" />
+            </ion-thumbnail>
+            <ion-label class="ion-text-wrap news-label">
+              <h3 class="news-title">{{ news.title }}</h3>
+              <p class="news-desc">{{ news.description }}</p>
+            </ion-label>
+          </ion-item>
+        </ion-card>
       </div>
-      <ion-card class="news-card" v-for="news in NewFeed" :key="news.id">
-        <ion-item lines="none" class="news-item">
-          <ion-thumbnail slot="start" class="news-thumbnail">
-            <img :alt="news.title" :src="news.image" />
-          </ion-thumbnail>
-          <ion-label class="ion-text-wrap news-label">
-            <h3 class="news-title">{{ news.title }}</h3>
-            <p class="news-desc">{{ news.description }}</p>
-          </ion-label>
-        </ion-item>
-      </ion-card>
 
       <!-- Station Details Modal -->
       <StationDetailModal

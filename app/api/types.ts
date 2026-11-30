@@ -438,6 +438,7 @@ export interface CreateSaleOrderAppTmpParams {
 
 export interface SaleOrderAppTmpData {
   transactionId?: string;
+  orderId?: number | string;   // unique sale order ID — used as `account` in doPayment
   station?: string;
   stationId?: number;
   stationName?: string;
@@ -448,6 +449,20 @@ export interface SaleOrderAppTmpData {
   discountPercentage?: number;
   totalAmount?: number;
   totalKwh?: number;
+  [key: string]: any;
+}
+
+// POST /sale-order/verify  (triggered by ABA getStatus or Pushback)
+export interface VerifyPaymentParams {
+  transactionId: string; // ABA payment transactionId from getStatus
+  [key: string]: any;
+}
+
+export interface VerifyPaymentData {
+  status?: 'success' | 'processing' | 'failed' | string;
+  orderId?: number | string;
+  transactionId?: string;
+  message?: string;
   [key: string]: any;
 }
 

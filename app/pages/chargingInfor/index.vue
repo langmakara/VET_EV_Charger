@@ -6,7 +6,8 @@
     IonGrid,
     IonRow,
     IonCol,
-    IonIcon
+    IonIcon,
+    IonSpinner
   } from '@ionic/vue'
   import ToastAlert from '~/components/Alert/ToastAlert.vue'
   import { chevronForward, chevronDown } from 'ionicons/icons'
@@ -51,6 +52,8 @@
     accountChecked,
     isLoadingAccount,
     PaymentTrigger,
+    isVerifyingPayment,
+    paymentVerifyResult,
 
     // Financial Calculations
     subTotal,
@@ -250,10 +253,16 @@
           expand="block"
           fill="solid"
           type="button"
-          :disabled="isSubmittingOrder"
+          :disabled="isSubmittingOrder || isVerifyingPayment || paymentVerifyResult === 'processing'"
           @click="PaymentTrigger(true)"
         >
-          {{ isSubmittingOrder ? 'Processing...' : `${$t('chargingInfor.pay')} ${formatNumber(totalPrice)} KHR` }}
+          {{
+            isVerifyingPayment || paymentVerifyResult === 'processing'
+              ? 'Verifying payment...'
+              : isSubmittingOrder
+                ? 'Processing...'
+                : `${$t('chargingInfor.pay')} ${formatNumber(totalPrice)} KHR`
+          }}
         </AppButton>
       </div>
     </ion-footer>
@@ -276,6 +285,14 @@
       @apply="handleApplyPoints"
     />
 
+    <!-- Payment Verification Processing Overlay -->
+    <div v-if="isVerifyingPayment || paymentVerifyResult === 'processing'" class="payment-verifying-overlay">
+      <div class="payment-verifying-card">
+        <ion-spinner name="crescent" color="primary" />
+        <p class="payment-verifying-text">Verifying payment, please wait...</p>
+      </div>
+    </div>
+
     <!-- Notification Toast -->
     <ToastAlert
       v-model:isOpen="showToast"
@@ -290,6 +307,35 @@
   /* Page Layout */
   .charging-info-content {
     --background: #ffffff;
+  }
+
+  .payment-verifying-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .payment-verifying-card {
+    background: #ffffff;
+    border-radius: 16px;
+    padding: 24px 32px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  }
+
+  .payment-verifying-text {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 500;
+    color: #1f2937;
+    text-align: center;
   }
 
   .content-wrapper {

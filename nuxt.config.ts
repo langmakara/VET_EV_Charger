@@ -134,7 +134,6 @@ export default defineNuxtConfig({
       appName: process.env.VITE_APP_NAME || "VET EV Charger",
       googleMapApiKey: process.env.VITE_GOOGLE_MAP_API_KEY || "",
       webSocketUrl: process.env.WEB_SOCKET_URL,
-      abaSecretKey: process.env.VITE_ABA_SECRET_KEY || "",
     },
   },
   future: {

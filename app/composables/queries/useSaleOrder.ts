@@ -8,7 +8,8 @@ import type {
   ChargeHistoryParams,
   CreateSaleOrderAppTmpParams,
   SaleOrderAppTmpData,
-  SaleOrderDetailData
+  SaleOrderDetailData,
+  VerifyPaymentParams
 } from '~/api/types'
 
 export const useTransactionsHistoryQuery = (
@@ -102,6 +103,21 @@ export const useCreateSaleOrderAppTmpMutation = (options?: Record<string, any>) 
 
   return useMutation({
     mutationFn: (params: CreateSaleOrderAppTmpParams) => api.createSaleOrderAppTmp(params),
+    ...options
+  })
+}
+
+/**
+ * Verifies ABA payment result via backend (/sale-order/verify).
+ * Must be called after receiving transactionId from ABA getStatus listener.
+ * Backend is responsible for calling ABA Transaction Status API before confirming.
+ */
+export const useVerifyPaymentMutation = (options?: Record<string, any>) => {
+  const http = useApi()
+  const api = SaleOrderApi(http)
+
+  return useMutation({
+    mutationFn: (params: VerifyPaymentParams) => api.verifyPayment(params),
     ...options
   })
 }

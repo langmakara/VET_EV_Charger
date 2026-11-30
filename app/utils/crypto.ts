@@ -110,27 +110,6 @@ export async function generateSha256(plainText: string): Promise<string> {
 }
 
 /**
- * TEMPORARY: Client-side hash generator for ABA `doPayment`.
- * Uses the PAYMENT secret key (separate from the profile secret key).
- * Delete this function once the backend API provides the doPayment hash endpoint.
- *
- * Formula: upperCase(sha256(upperCase(account + amount + currency + paymentSecretKey)))
- */
-export async function createTemporaryDoPaymentHash(params: {
-  account: string
-  amount: string | number
-  currency: string
-  secretKey: string
-}): Promise<string> {
-  const formattedAmount =
-    typeof params.amount === 'number' ? params.amount.toFixed(2) : params.amount
-  const raw =
-    `${params.account}${formattedAmount}${params.currency}${params.secretKey}`.toUpperCase()
-  const hash = await generateSha256(raw)
-  return hash
-}
-
-/**
  * Computes and optionally verifies the ABA `getProfile` checksum hash
  * using the PROFILE secret key (`ABA@V3.012O22`).
  *

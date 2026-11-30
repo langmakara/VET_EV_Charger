@@ -9,11 +9,10 @@ import {
 } from '@/services/abaBridge'
 import { useVoucherInfinite } from '~/composables/queries/useVoucher'
 import { useCalculatePromotionMutation } from '~/composables/queries/usePromotion'
-import { useCreateSaleOrderAppTmpMutation } from '~/composables/queries/useSaleOrder'
+import { useCreateSaleOrderAppTmpMutation, useVerifyPaymentMutation } from '~/composables/queries/useSaleOrder'
 import { useStationPricePerKwhMutation } from '~/composables/queries/useStation'
 import { useKwhLabelsMutation, usePriceLabelsMutation } from '~/composables/queries/useLabel'
 import { useGeneratePaymentHashMutation } from '~/composables/queries/useAba'
-import { createTemporaryDoPaymentHash } from '~/utils/crypto'
 import { useWebSocket } from '~/composables/useChargintSocket'
 import type {
   VoucherDate,
@@ -631,6 +630,11 @@ export function useChargingInforService() {
       return
     }
 
+    if (!plugId) {
+      triggerToast('Please select a charging plug first!')
+      return
+    }
+
     triggerToast(`Processing payment of ${formatNumber(totalPrice.value)} KHR...`)
 
     try {
@@ -720,70 +724,220 @@ export function useChargingInforService() {
   }
 
   // ==========================================
-  // doPayment
+  // doPayment — ABA Mini App Payment Flow
   // ==========================================
-  const { executePayment } = useABAMiniApp()
+  const { executePayment, paymentStatus } = useABAMiniApp()
   const generatePaymentHashMutation = useGeneratePaymentHashMutation()
+  const verifyPaymentMutation = useVerifyPaymentMutation()
 
-  const PaymentTrigger = async (useDefault: boolean = false) => {
+  // Payment state exposed to UI
+  const isVerifyingPayment = ref(false)
+  const paymentVerifyResult = ref<'success' | 'processing' | 'failed' | null>(null)
+  const pendingOrderTxId = ref<string | undefined>(undefined)
+
+  /**
+   * Step 3: Called when ABA triggers getStatus listener with transactionId.
+   * This is ONLY a trigger — always call backend to verify via ABA Transaction Status API.
+   * Backend logic:
+   *   - If success  → fulfill order and mark Completed
+   *   - If verifying → keep in Verifying state, respond as processing
+   *   - If completed already → return success
+   */
+  const verifyPaymentWithBackend = async (abaTransactionId: string) => {
+    if (!abaTransactionId) return
+    isVerifyingPayment.value = true
+    paymentVerifyResult.value = null
     try {
-      const acc = currentAccount.value?.number || activeAccount.value?.accountNumber || ''
-      if (!acc && !useDefault) {
-        triggerToast('Please select a payment account')
+      console.log('[Payment] Verifying with backend, ABA transactionId:', abaTransactionId)
+      const res = await verifyPaymentMutation.mutateAsync({ transactionId: abaTransactionId })
+      const data = (res as any)?.data ?? (res as any)?.body?.data ?? (res as any)?.body
+      const status: string =
+        data?.status ?? (res as any)?.status ?? (res as any)?.body?.status ?? ''
+
+      if (status === 'success' || status === 'completed' || (typeof status === 'boolean' && status)) {
+        paymentVerifyResult.value = 'success'
+        triggerToast('Payment successful!')
+
+        const chargerUsername = getChargerUsername()
+        const plugId = getPlugId()
+        const internalTxId = data?.transactionId || pendingOrderTxId.value || abaTransactionId
+        const isFullCharge = selectedPreset.value === 'Full Charge' ? 1 : 0
+
+        // Deliver service ONLY after backend confirms payment via ABA Transaction Status API
+        sendSocketMessage({
+          command_type: 'START_SESSION',
+          evse_uid: chargerUsername,
+          transactionId: internalTxId,
+          isFullCharge,
+          paymentMethod: 1,
+          plug: plugId,
+          durations: 0,
+          totalKwh: totalKwh.value,
+          totalPrice: totalPrice.value,
+          actualKwh: 0
+        })
+
+        setTimeout(() => {
+          navigateTo({
+            path: '/charging',
+            query: {
+              transactionId: internalTxId,
+              chargerCode: chargerUsername,
+              plugId: String(plugId),
+              totalKwh: String(totalKwh.value || ''),
+              pricePerKwh: String(pricePerKwh.value || '')
+            }
+          })
+        }, 500)
+      } else if (status === 'failed' || (typeof status === 'boolean' && !status)) {
+        paymentVerifyResult.value = 'failed'
+        const msg = data?.message || (res as any)?.message || 'Payment failed. Please try again.'
+        triggerToast(msg)
+      } else {
+        // 'processing' / 'verifying' — backend is still waiting for ABA confirmation
+        paymentVerifyResult.value = 'processing'
+        triggerToast('Payment is being processed. Please wait...')
+      }
+    } catch (err: any) {
+      console.error('[Payment] Backend verification error:', err)
+      paymentVerifyResult.value = 'processing'
+      triggerToast('Verifying payment... Please wait.')
+    } finally {
+      isVerifyingPayment.value = false
+    }
+  }
+
+  // Watch ABA getStatus listener — fires when ABA notifies us after processing payment
+  watch(paymentStatus, async (status) => {
+    if (!status) return
+    console.log('[Payment] ABA getStatus received:', status)
+    const abaTransactionId =
+      (status as any).transactionId || (status as any).transaction_id || ''
+    if (abaTransactionId) {
+      await verifyPaymentWithBackend(abaTransactionId)
+    } else {
+      console.warn('[Payment] getStatus received but no transactionId in payload:', status)
+      triggerToast('Payment received — awaiting confirmation.')
+    }
+  })
+
+  /**
+   * PaymentTrigger — full ABA Mini App payment flow:
+   *
+   * Step 1: Create/reuse a pending order on backend → get orderId (used as `account`)
+   * Step 2: Get hash from backend API and call doPayment
+   * Step 3: ABA notifies via getStatus listener → verifyPaymentWithBackend()
+   */
+  const PaymentTrigger = async (useDefault: boolean = false) => {
+    const chargerUsername = getChargerUsername()
+    const plugId = getPlugId()
+
+    if (!chargerUsername) {
+      triggerToast('Please scan a charger QR code first!')
+      return
+    }
+
+    if (!plugId) {
+      triggerToast('Please select a charging plug first!')
+      return
+    }
+
+    try {
+      // ── Step 1: Create a pending order on backend ──────────────────────────
+      const discountPct = Number(calculatedDiscountPercent.value ?? 0)
+      const voucherId = Number(selectedVoucher.value?.voucherId ?? 0)
+
+      const orderParams: CreateSaleOrderAppTmpParams = {
+        chargerUsername,
+        plugId,
+        paymentMethod: 1, // ABA PAY
+        discountPercentage: discountPct,
+        discount: discountAmount.value,
+        voucherId,
+        membershipRedeemId: Number(pointsApplied.value ?? 0),
+        totalKwh: totalKwh.value,
+        totalPrice: subTotal.value,
+        grandTotalPrice: totalPrice.value
+      }
+
+      triggerToast('Creating order...')
+      const orderRes = await createTempOrder.mutateAsync(orderParams)
+
+      const orderSuccess =
+        orderRes?.body?.status ?? (orderRes as any)?.status ?? orderRes?.success
+      if (orderSuccess === false) {
+        const errorMsg =
+          orderRes?.body?.message || (orderRes as any)?.message || 'Failed to create order'
+        triggerToast(errorMsg)
         return
       }
 
+      const orderData: SaleOrderAppTmpData | undefined =
+        (orderRes as any)?.data ?? orderRes?.body?.data ?? (orderRes as any)?.body
+
+      // orderId is used as the unique `account` field in doPayment per ABA spec.
+      // Falls back to transactionId if backend does not yet return orderId.
+      const orderId = String(
+        orderData?.orderId ?? orderData?.id ?? orderData?.transactionId ?? ''
+      )
+      const internalTxId = orderData?.transactionId
+      pendingOrderTxId.value = internalTxId
+
+      if (!orderId) {
+        triggerToast('Failed to get order ID from server')
+        return
+      }
+
+      console.log('[Payment] Order created — orderId:', orderId, 'internalTxId:', internalTxId)
+
+      // ── Step 2: Get hash from server API and call doPayment ────────────────
       const stringifiedAmount = totalPrice.value.toFixed(2)
       const currency = accountCurrency.value || 'KHR'
 
-      // TEMPORARY: Generate doPayment hash locally using the PAYMENT secret key until server API provides it.
-      // TODO: Delete createTemporaryDoPaymentHash and uncomment generatePaymentHashMutation when backend is ready.
-      const config = useRuntimeConfig()
-      const paymentSecretKey = (config.public.abaSecretKey as string) || ''
-      if (!paymentSecretKey) {
-        triggerToast('Missing ABA payment secret key configuration')
-        return
+      let paymentHash = orderData?.hash || ''
+      if (!paymentHash) {
+        const hashRes = await generatePaymentHashMutation.mutateAsync({
+          account: orderId,
+          amount: stringifiedAmount,
+          currency: currency as 'USD' | 'KHR'
+        })
+        const hashData = (hashRes as any)?.data ?? hashRes?.body?.data
+        paymentHash =
+          hashData?.hash ||
+          (typeof hashData === 'string' ? hashData : (hashRes as any)?.hash || '')
       }
-      const paymentHash = await createTemporaryDoPaymentHash({
-        account: acc,
-        amount: stringifiedAmount,
-        currency,
-        secretKey: paymentSecretKey
-      })
-
-      // const hashRes = await generatePaymentHashMutation.mutateAsync({
-      //   account: acc,
-      //   amount: stringifiedAmount,
-      //   currency: currency as 'USD' | 'KHR'
-      // })
-      // const hashData = (hashRes as any)?.data ?? hashRes?.body?.data
-      // const paymentHash =
-      //   hashData?.hash ||
-      //   (typeof hashData === 'string' ? hashData : (hashRes as any)?.hash || '')
 
       if (!paymentHash) {
         triggerToast('Failed to generate payment hash')
         return
       }
 
-      console.log("[Hash Key for doPayment]", paymentHash)
+      console.log('[Payment] doPayment payload — account (orderId):', orderId, 'amount:', stringifiedAmount, 'currency:', currency)
+      console.log('[Payment] hash:', paymentHash)
 
-      // 2. Prepare payload using API-generated hash key
-      const paymentPayload: ABAPaymentPayload = {
-        amount: stringifiedAmount,
-        account: acc,
-        currency: currency as 'USD' | 'KHR',
-        useDefault: useDefault,
-        additionalKey: {
-          hash: paymentHash
-        }
+      // Store session info for charging page
+      if (typeof window !== 'undefined') {
+        if (totalKwh.value) sessionStorage.setItem('vet_ev_total_kwh', String(totalKwh.value))
+        if (pricePerKwh.value) sessionStorage.setItem('vet_ev_price_per_kwh', String(pricePerKwh.value))
       }
 
-      // 3. Trigger native payment
+      const paymentPayload: ABAPaymentPayload = {
+        amount: stringifiedAmount,
+        account: orderId,              // ← orderId per ABA Mini App spec
+        currency: currency as 'USD' | 'KHR',
+        useDefault: useDefault,
+        additionalKey: { hash: paymentHash }
+      }
+
+      // ── Step 3: Trigger ABA native payment overlay ─────────────────────────
+      // After user completes PIN, ABA calls getStatus listener → verifyPaymentWithBackend()
+      triggerToast('Opening ABA payment...')
+      paymentStatus.value = null
+      paymentVerifyResult.value = null
       await executePayment(paymentPayload)
-      triggerToast('Payment initiated')
+
     } catch (err: any) {
-      console.error('Payment error:', err)
+      console.error('[Payment] PaymentTrigger error:', err)
       triggerToast(err?.message || 'Payment failed')
     }
   }
@@ -835,6 +989,12 @@ export function useChargingInforService() {
     isLoadingAccount,
     loadDefaultAccount,
     PaymentTrigger,
+
+    // Payment verification state
+    isVerifyingPayment,
+    paymentVerifyResult,
+    paymentStatus,
+    verifyPaymentWithBackend,
 
     // Calculations
     subTotal,
