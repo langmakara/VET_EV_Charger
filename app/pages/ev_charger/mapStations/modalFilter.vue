@@ -1,10 +1,11 @@
 <script setup lang="ts">
-  import { ref, computed } from 'vue'
+  import { ref, computed, watch } from 'vue'
   import { useI18n } from 'vue-i18n'
   import {
     IonModal,
     IonContent,
     IonHeader,
+    IonFooter,
     IonToolbar,
     IonTitle,
     IonButtons,
@@ -12,44 +13,90 @@
   } from '@ionic/vue'
   import SelectFloatControl from '~/components/Controls/FloatControl/SelectFloatControl.vue'
   import IconButton from '~/components/Button/IconButton.vue'
+  import AppButton from '~/components/Button/AppButton.vue'
+
+  export interface StationFilterState {
+    chargerType: string
+    availability: string
+    distance: string
+    province: string
+  }
 
   const { t } = useI18n()
 
   const props = withDefaults(
     defineProps<{
       isOpen: boolean
+      initialFilters?: Partial<StationFilterState>
     }>(),
     {
-      isOpen: false
+      isOpen: false,
+      initialFilters: undefined
     }
   )
 
   const emit = defineEmits<{
     (e: 'close'): void
+    (e: 'apply', filters: StationFilterState): void
   }>()
 
-  const selectedStatus = ref([])
-  const selectedConnector = ref([])
-  const selectedTags = ref([])
-  const selectedProvince = ref([])
+  const selectedChargerType = ref<any>(null)
+  const selectedAvailability = ref<any>(null)
+  const selectedDistance = ref<any>(null)
+  const selectedProvince = ref<any>(null)
+
+  const extractValue = (val: any): string => {
+    if (val === null || val === undefined || Array.isArray(val)) return ''
+    if (typeof val === 'object') return String(val.value ?? '')
+    return String(val)
+  }
+
+  // Sync local selections when modal opens
+  watch(
+    () => props.isOpen,
+    (open) => {
+      if (open && props.initialFilters) {
+        selectedChargerType.value = props.initialFilters.chargerType || null
+        selectedAvailability.value = props.initialFilters.availability || null
+        selectedDistance.value = props.initialFilters.distance || null
+        selectedProvince.value = props.initialFilters.province || null
+      }
+    }
+  )
 
   const resetFilters = () => {
-    selectedStatus.value = []
-    selectedConnector.value = []
-    selectedTags.value = []
-    selectedProvince.value = []
+    selectedChargerType.value = null
+    selectedAvailability.value = null
+    selectedDistance.value = null
+    selectedProvince.value = null
+    emit('apply', {
+      chargerType: '',
+      availability: '',
+      distance: '',
+      province: ''
+    })
+  }
+
+  const applyFilters = () => {
+    emit('apply', {
+      chargerType: extractValue(selectedChargerType.value),
+      availability: extractValue(selectedAvailability.value),
+      distance: extractValue(selectedDistance.value),
+      province: extractValue(selectedProvince.value)
+    })
+    emit('close')
   }
 
   const ChargerOptions = computed(() => [
-    { label: t('evCharger.allType'), value: 'All' },
-    { label: 'CCS2 (DC)', value: 'CCS2' },
-    { label: 'GB/T (AC)', value: 'GBT' }
+    { label: t('evCharger.allType'), value: '0' },
+    { label: 'CCS2 (DC)', value: '1' },
+    { label: 'GB/T (AC)', value: '2' }
   ])
 
   const availabilityOptions = computed(() => [
-    { label: t('evCharger.availableNow'), value: 'available' },
-    { label: t('evCharger.occupied'), value: 'occupied' },
-    { label: t('evCharger.outOfOrder'), value: 'out' }
+    { label: t('evCharger.availableNow'), value: '0' },
+    { label: t('evCharger.occupied'), value: '1' },
+    { label: t('evCharger.outOfOrder'), value: '2' }
   ])
 
   const distanceOptions = computed(() => [
@@ -96,8 +143,8 @@
     :is-open="isOpen"
     @didDismiss="emit('close')"
     mode="ios"
-    :initial-breakpoint="0.60"
-    :breakpoints="[0, 0.60, 1]"
+    :initial-breakpoint="0.7"
+    :breakpoints="[0, 0.7, 1]"
   >
     <ion-header>
       <ion-toolbar class="header-filter">
@@ -112,19 +159,19 @@
     </ion-header>
     <ion-content class="ion-padding">
       <SelectFloatControl
-        v-model="selectedStatus"
+        v-model="selectedChargerType"
         :label="$t('evCharger.chargerType')"
         :options="ChargerOptions"
       />
 
       <SelectFloatControl
-        v-model="selectedConnector"
+        v-model="selectedAvailability"
         :label="$t('evCharger.availability')"
         :options="availabilityOptions"
       />
 
       <SelectFloatControl
-        v-model="selectedTags"
+        v-model="selectedDistance"
         :label="$t('evCharger.distance')"
         :options="distanceOptions"
       />
@@ -134,16 +181,29 @@
         :label="$t('evCharger.province')"
         :options="provinceOptions"
       />
+      <AppButton expand="block" fill="solid" type="button" @click="applyFilters">
+        {{ $t('common.apply') }}
+      </AppButton>
     </ion-content>
+    <!-- <ion-footer class="ion-no-border filter-footer">
+      <div class="filter-footer-inner">
+        <AppButton expand="block" fill="solid" type="button" @click="applyFilters">
+          {{ $t('label.apply') }}
+        </AppButton>
+      </div>
+    </ion-footer> -->
   </ion-modal>
 </template>
 
 <style scoped>
-.but-reset {
-  --color: red;
-  font-size: var(--app-font-size-title);
-}
-.header-filter {
-  padding-top: var(--ion-padding);
-}
+  .but-reset {
+    --color: red;
+    font-size: var(--app-font-size-title);
+  }
+  .header-filter {
+    padding-top: var(--ion-padding);
+  }
+  .filter-footer {
+    background: #ffffff;
+  }
 </style>

@@ -47,6 +47,7 @@
 
   const { userProfile } = useABAMiniApp()
   const defaultAvatar = '/vet-ev-charger/images/EVLogo.svg'
+  console.log("User Profile", userProfile.value)
 
   const handleImageError = (event: Event) => {
     const target = event.target as HTMLImageElement

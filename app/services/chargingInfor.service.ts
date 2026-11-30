@@ -13,6 +13,7 @@ import { useCreateSaleOrderAppTmpMutation } from '~/composables/queries/useSaleO
 import { useStationPricePerKwhMutation } from '~/composables/queries/useStation'
 import { useKwhLabelsMutation, usePriceLabelsMutation } from '~/composables/queries/useLabel'
 import { useGeneratePaymentHashMutation } from '~/composables/queries/useAba'
+import { createTemporaryDoPaymentHash } from '~/utils/crypto'
 import { useWebSocket } from '~/composables/useChargintSocket'
 import type {
   VoucherDate,
@@ -43,12 +44,7 @@ export function normalizeAbaAccount(item: any, index = 0): AccountItem {
   const number =
     item.accountNumber ?? item.account ?? item.acc ?? item.number ?? item.accNo ?? item.id ?? ''
 
-  const name =
-    item.accountName ??
-    item.accName ??
-    item.name ??
-    item.title ??
-    ''
+  const name = item.accountName ?? item.accName ?? item.name ?? item.title ?? ''
 
   const currency = item.currency ?? 'KHR'
   const id = String(item.id ?? number ?? '')
@@ -275,9 +271,7 @@ export function useChargingInforService() {
       )
       if (matchedPrice?.isFullCharge === 1 || preset === 'Full Charge') {
         inputAmount.value =
-          matchedPrice?.value != null && matchedPrice.value > 0
-            ? String(matchedPrice.value)
-            : ''
+          matchedPrice?.value != null && matchedPrice.value > 0 ? String(matchedPrice.value) : ''
       } else if (matchedPrice?.value != null) {
         inputAmount.value = String(matchedPrice.value)
       } else {
@@ -583,7 +577,9 @@ export function useChargingInforService() {
   const config = useRuntimeConfig()
   const rawWsUrl = (config.public?.webSocketUrl as string) || ''
   const wsUrl = rawWsUrl
-    ? (rawWsUrl.startsWith('ws://') || rawWsUrl.startsWith('wss://') ? rawWsUrl : `wss://${rawWsUrl}/OCPI/ws`)
+    ? rawWsUrl.startsWith('ws://') || rawWsUrl.startsWith('wss://')
+      ? rawWsUrl
+      : `wss://${rawWsUrl}/OCPI/ws`
     : 'wss://qacltom.udaya-tech.com/OCPI/ws'
 
   const {
@@ -740,22 +736,37 @@ export function useChargingInforService() {
       const stringifiedAmount = totalPrice.value.toFixed(2)
       const currency = accountCurrency.value || 'KHR'
 
-      // 1. Fetch payment hash strictly from backend API (/aba-mini-app/payment/hash)
-      const hashRes = await generatePaymentHashMutation.mutateAsync({
-        // account: acc,
-        amount: stringifiedAmount,
-        // currency: currency as 'USD' | 'KHR'
-      })
-
-      const hashData = (hashRes as any)?.data ?? hashRes?.body?.data
-      const paymentHash =
-        hashData?.hash ||
-        (typeof hashData === 'string' ? hashData : (hashRes as any)?.hash || '')
-
-      if (!paymentHash) {
-        triggerToast('Failed to retrieve payment hash from server')
+      // TEMPORARY: Generate doPayment hash locally using the PAYMENT secret key until server API provides it.
+      // TODO: Delete createTemporaryDoPaymentHash and uncomment generatePaymentHashMutation when backend is ready.
+      const config = useRuntimeConfig()
+      const paymentSecretKey = (config.public.abaSecretKey as string) || ''
+      if (!paymentSecretKey) {
+        triggerToast('Missing ABA payment secret key configuration')
         return
       }
+      const paymentHash = await createTemporaryDoPaymentHash({
+        account: acc,
+        amount: stringifiedAmount,
+        currency,
+        secretKey: paymentSecretKey
+      })
+
+      // const hashRes = await generatePaymentHashMutation.mutateAsync({
+      //   account: acc,
+      //   amount: stringifiedAmount,
+      //   currency: currency as 'USD' | 'KHR'
+      // })
+      // const hashData = (hashRes as any)?.data ?? hashRes?.body?.data
+      // const paymentHash =
+      //   hashData?.hash ||
+      //   (typeof hashData === 'string' ? hashData : (hashRes as any)?.hash || '')
+
+      if (!paymentHash) {
+        triggerToast('Failed to generate payment hash')
+        return
+      }
+
+      console.log("[Hash Key for doPayment]", paymentHash)
 
       // 2. Prepare payload using API-generated hash key
       const paymentPayload: ABAPaymentPayload = {

@@ -80,6 +80,7 @@ export interface StationListParams {
   rowsPerPage?: number;
   lats?: number | string;
   longs?: number | string;
+  distance?: number | string;
   [key: string]: any;
 }
 
