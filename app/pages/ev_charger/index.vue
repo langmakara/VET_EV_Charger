@@ -42,6 +42,7 @@
   import { useChargingStatusQuery } from '~/composables/queries/useProfile'
   import { useMembershipInfoQuery } from '~/composables/queries/useMembership.ts'
   import { useWebSocket, type OcpiMeterValuesPayload } from '~/composables/useChargintSocket'
+  import { parseOcpiMessage, looksLikeMeterValues } from '~/composables/useChargingSession'
   import { formatMins, formatSeconds } from '~/utils/formatters'
   import { useABAMiniApp } from '@/composables/useNativeBridge'
 
@@ -267,6 +268,8 @@
   } = useWebSocket(undefined, {
     evseUid: chargerCode,
     username: chargerCode,
+    // Live battery % / time left come on the metervalues topic (as in the Flutter app)
+    topic: computed(() => (chargerCode.value ? `/topic/ocpi/metervalues/${chargerCode.value}` : '')),
     autoConnect: Boolean(chargerCode.value)
   })
 
@@ -279,9 +282,12 @@
   watch(
     socketData,
     (msg) => {
-      if (!msg || typeof msg !== 'object') return
-
-      console.log('[EV Charger Home] OCPI command received:', msg)
+      const parsed = msg ? parseOcpiMessage(msg) : null
+      if (!parsed) return
+      const active = chargingStatus.value?.isCharging === 1 ? chargingStatus.value : null
+      // Another gun on the same charger is not this customer's session
+      if (active?.gunId && parsed.connectorId != null && Number(parsed.connectorId) !== Number(active.gunId)) return
+      msg = looksLikeMeterValues(parsed) ? { ...parsed, command_type: 'MeterValues' } : parsed
 
       switch (msg.command_type) {
         case 'START_SESSION':
@@ -346,11 +352,16 @@
     battery: batteryText.value
   }))
 
+  // Resume the live screen of the active session (Flutter: evDetailCharging with
+  // transactionId / chargerUsername / gunId from /profile/charging-status). No START_SESSION here.
   const handleViewDetail = () => {
+    const active = chargingStatus.value?.isCharging === 1 ? chargingStatus.value : null
     navigateTo({
       path: '/charging',
       query: {
-        chargerCode: chargerCode.value
+        chargerCode: active?.chargerUsername || chargerCode.value,
+        ...(active?.transactionId ? { transactionId: active.transactionId } : {}),
+        ...(active?.gunId ? { gunId: String(active.gunId) } : {})
       }
     })
   }

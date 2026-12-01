@@ -320,7 +320,11 @@ export default {
     "stopConfirmTitle": "停止充电确认",
     "stopConfirmMessage": "您确定要停止本次充电吗？",
     "fullyChargedTitle": "已充满电！",
-    "fullyChargedMessage": "在离开前请拔下充电枪。<br>谢谢合作。"
+    "fullyChargedMessage": "在离开前请拔下充电枪。<br>谢谢合作。",
+    "connecting": "正在连接充电桩...",
+    "waitingForCharger": "正在等待充电桩开始充电...",
+    "noActiveSession": "当前没有正在进行的充电。",
+    "stopping": "正在停止"
   },
   "sessionSummary": {
     "chargingStopped": "充电已停止",
@@ -329,7 +333,11 @@ export default {
     "finalChargingCost": "实际充电费用",
     "unusedAmount": "退还未用金额",
     "estimatedFinalCost": "最终结算金额",
-    "backToHomescreen": "返回主界面"
+    "backToHomescreen": "返回主界面",
+    "transactionId": "交易编号",
+    "energyCharged": "已充电量",
+    "timeCharged": "充电时长",
+    "settling": "充电桩结束会话后将显示最终金额。"
   },
   "chargingHistory": {
     "sessionDetail": "充电会话详情",

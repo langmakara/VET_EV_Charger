@@ -361,7 +361,11 @@ export default {
     "stopConfirmTitle": "Stop Charging",
     "stopConfirmMessage": "Do you really want to stop the charging process?",
     "fullyChargedTitle": "Fully Charged!",
-    "fullyChargedMessage": "Please unplug the charger before traveling.<br>Thank you."
+    "fullyChargedMessage": "Please unplug the charger before traveling.<br>Thank you.",
+    "connecting": "Connecting to the charger...",
+    "waitingForCharger": "Waiting for the charger to start...",
+    "noActiveSession": "No active charging session.",
+    "stopping": "Stopping"
   },
   "sessionSummary": {
     "chargingStopped": "Charging stopped",
@@ -370,7 +374,11 @@ export default {
     "finalChargingCost": "Final charging cost",
     "unusedAmount": "Unused amount",
     "estimatedFinalCost": "Estimated Final Cost",
-    "backToHomescreen": "Back to Homescreen"
+    "backToHomescreen": "Back to Homescreen",
+    "transactionId": "Transaction ID",
+    "energyCharged": "Energy charged",
+    "timeCharged": "Charging time",
+    "settling": "Final amounts appear once the charger closes the session."
   },
   "chargingHistory": {
     "sessionDetail": "Session Detail",
