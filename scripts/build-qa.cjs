@@ -18,7 +18,7 @@ if (args.length > 0) {
   }
 }
 
-console.log(`ENV = QA`);
+console.log(`ENV = ${process.env.VITE_NODE_ENV || "from .env"}`);
 console.log(`Version = ${targetVersion}`);
 
 async function main() {
@@ -72,7 +72,7 @@ async function main() {
       await new Promise((resolve, reject) => {
         const child = spawn("mvn", ["clean", "package", "-Pprod"], {
           cwd: path.join(__dirname, "../"),
-          env: { ...process.env, VITE_NODE_ENV: "qa", NUXT_APP_BASE_URL: `/${name}/` },
+          env: { ...process.env, NUXT_APP_BASE_URL: `/${name}/` },
           shell: true
         });
 

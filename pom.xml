@@ -84,7 +84,6 @@
 				<configuration>
 					<environmentVariables>
 						<CI>true</CI>
-						<VITE_NODE_ENV>qa</VITE_NODE_ENV>
 						<NUXT_APP_BASE_URL>/${project.artifactId}/</NUXT_APP_BASE_URL>
 						<!-- Creating a sandbox prefix for CI -->
 						<NPM_CONFIG_PREFIX>${basedir}/npm</NPM_CONFIG_PREFIX>
