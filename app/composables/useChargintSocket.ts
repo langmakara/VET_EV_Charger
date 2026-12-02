@@ -93,28 +93,28 @@ export function useWebSocket(
     return ''
   })
 
-  // Build broker URL with ?username= parameter
+  // Build broker URL with ?username= parameter directly from WEB_SOCKET_URL in .env
   function buildBrokerUrl(customUsername?: string): string {
-    const rawWs = url || (config.public as any)?.webSocketUrl || 'qacltom.udaya-tech.com'
-    const user = (customUsername || effectiveUsername.value || '').trim()
+    const base = (url || ((config.public as any)?.webSocketUrl as string) || '').trim()
+    if (!base) return ''
 
-    let base = rawWs
-    if (!base.startsWith('ws://') && !base.startsWith('wss://')) {
-      base = `wss://${base}/OCPI/ws`
-    }
+    const user = (customUsername || effectiveUsername.value || '').trim()
+    const hasValidUser = Boolean(user && user !== 'undefined' && user !== 'null')
 
     try {
       const urlObj = new URL(base)
-      if (user && user !== 'undefined' && user !== 'null') {
+      if (hasValidUser) {
         urlObj.searchParams.set('username', user)
       }
-      return urlObj.toString()
+      const resolved = urlObj.toString()
+      return !hasValidUser && resolved.endsWith('?') ? resolved.slice(0, -1) : resolved
     } catch {
-      if (user && user !== 'undefined' && user !== 'null') {
-        const sep = base.includes('?') ? '&' : '?'
-        return `${base}${sep}username=${encodeURIComponent(user)}`
+      if (hasValidUser) {
+        const cleanBase = base.endsWith('?') ? base.slice(0, -1) : base
+        const sep = cleanBase.includes('?') ? '&' : '?'
+        return `${cleanBase}${sep}username=${encodeURIComponent(user)}`
       }
-      return base
+      return base.endsWith('?') ? base.slice(0, -1) : base
     }
   }
 
@@ -173,6 +173,12 @@ export function useWebSocket(
   function connect(customUsername?: string) {
     const targetUser = (customUsername || effectiveUsername.value || '').trim()
     const brokerURL = buildBrokerUrl(targetUser)
+
+    if (!brokerURL) {
+      console.error('[WebSocket] WEB_SOCKET_URL is not configured in .env; skipping connection.')
+      status.value = 'closed'
+      return
+    }
 
     // Close any previous client
     if (client) {

@@ -42,19 +42,23 @@ const STOP_ACK_TIMEOUT_MS = 5000
 const RECONNECT_DELAY_MS = 5000
 const startedKey = (tx: string) => `vet_ev_start_sent_${tx}`
 
-/** Broker URL from runtime config, same rules as useChargintSocket (host -> wss://host/OCPI/ws). */
+/** Broker URL directly from WEB_SOCKET_URL in .env, with ?username= appended. */
 export function resolveBrokerUrl(rawUrl: string | undefined, username: string): string {
-  let base = (rawUrl || 'qacltom.udaya-tech.com').trim()
-  if (!base.startsWith('ws://') && !base.startsWith('wss://')) {
-    base = `wss://${base}/OCPI/ws`
-  }
+  const base = (rawUrl || '').trim()
+  if (!base) return ''
+
+  const user = (username || '').trim()
   try {
     const u = new URL(base)
-    if (username) u.searchParams.set('username', username)
-    return u.toString()
+    if (user) u.searchParams.set('username', user)
+    const resolved = u.toString()
+    return !user && resolved.endsWith('?') ? resolved.slice(0, -1) : resolved
   } catch {
-    if (!username) return base
-    return `${base}${base.includes('?') ? '&' : '?'}username=${encodeURIComponent(username)}`
+    if (user) {
+      const cleanBase = base.endsWith('?') ? base.slice(0, -1) : base
+      return `${cleanBase}${cleanBase.includes('?') ? '&' : '?'}username=${encodeURIComponent(user)}`
+    }
+    return base.endsWith('?') ? base.slice(0, -1) : base
   }
 }
 
@@ -222,6 +226,11 @@ export function useChargingSession(options: UseChargingSessionOptions) {
     if (!username.value) return
     disconnect()
     const brokerURL = resolveBrokerUrl(options.url || ((config.public as any)?.webSocketUrl as string), username.value)
+    if (!brokerURL) {
+      console.error('[ChargingSession] WEB_SOCKET_URL is not configured in .env; skipping connection.')
+      status.value = 'closed'
+      return
+    }
     status.value = 'connecting'
     console.log('[ChargingSession] connecting', brokerURL)
 

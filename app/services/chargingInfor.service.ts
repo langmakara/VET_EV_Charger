@@ -576,20 +576,12 @@ export function useChargingInforService() {
     }
   }
 
-  // 8. WebSocket for OCPI commands
-  const config = useRuntimeConfig()
-  const rawWsUrl = (config.public?.webSocketUrl as string) || ''
-  const wsUrl = rawWsUrl
-    ? rawWsUrl.startsWith('ws://') || rawWsUrl.startsWith('wss://')
-      ? rawWsUrl
-      : `wss://${rawWsUrl}/OCPI/ws`
-    : 'wss://qacltom.udaya-tech.com/OCPI/ws'
-
+  // 8. WebSocket for OCPI commands (reads WEB_SOCKET_URL from .env via runtimeConfig)
   const {
     data: socketData,
     status: socketStatus,
     send: sendSocketMessage
-  } = useWebSocket(wsUrl, {
+  } = useWebSocket(undefined, {
     evseUid: computed(() => getChargerUsername()),
     username: computed(() => getChargerUsername())
   })
