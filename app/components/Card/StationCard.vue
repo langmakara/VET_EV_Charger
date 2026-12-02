@@ -199,12 +199,12 @@ const distanceText = computed(() => {
 
 
           <ion-row class="info-row">
-            <ion-col size="4" size-md="4" size-lg="4" class="info-item">
+            <ion-col size="5" size-md="4" size-lg="4" class="info-item">
               <Icon name="gbt" class="info-icon" size="14px" />
               <ion-text color="medium">GB/T </ion-text>
               <ion-text class="highlight">{{ gbtInfo }}</ion-text>
             </ion-col>
-            <ion-col size="8" size-md="8" size-lg="8" class="info-item">
+            <ion-col size="7" size-md="8" size-lg="8" class="info-item">
               <img src="/icons/ccs2DC.svg" class="info-icon" style="width: 14px; height: 14px" />
               <ion-text color="medium">CCS2 (DC) </ion-text>
               <ion-text class="highlight">{{ ccs2Info }}</ion-text>
