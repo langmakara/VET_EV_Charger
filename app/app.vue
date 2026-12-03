@@ -39,10 +39,15 @@
     '/unauthorized': 'titles.unauthorized'
   }
 
+  let activeRoutePath = '/'
+
+  const normalizePath = (rawPath: string) =>
+    rawPath.replace(/^\/vet-ev-charger(?=\/|$)/, '') || '/'
+
   const updateDynamicTitle = (path?: string) => {
     const rawPath = path || router.currentRoute.value.path || '/'
-    // Strip subpath prefixes (e.g. /vet-ev-charger/qr_scan -> /qr_scan)
-    const normalizedPath = rawPath.replace(/^\/vet-ev-charger(?=\/|$)/, '') || '/'
+    const normalizedPath = normalizePath(rawPath)
+    activeRoutePath = normalizedPath
     const titleKey =
       ROUTE_TITLE_MAP[rawPath] ||
       ROUTE_TITLE_MAP[normalizedPath] ||
@@ -80,7 +85,12 @@
     })
 
     window.onpopstate = () => {
-      if (window.history.state?.back === null || router.currentRoute.value.path === '/') {
+      const currentNormalized = normalizePath(router.currentRoute.value.path || '/')
+      if (
+        window.history.state?.back === null ||
+        currentNormalized === '/' ||
+        activeRoutePath === '/charging'
+      ) {
         callHandler('backToHomePage')
       }
     }
