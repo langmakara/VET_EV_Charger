@@ -1,6 +1,6 @@
 {
   "name": "vet-ev-charger",
-  "version": "1.05",
+  "version": "1.00",
   "type": "module",
   "private": true,
   "scripts": {
@@ -10,6 +10,7 @@
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "zip": "node scripts/build-prod.cjs",
+    "dist": "node scripts/build-dist.cjs",
     "war": "node scripts/build-qa.cjs",
     "build:mobile": "NUXT_APP_BASE_URL=/ nuxt generate && cap sync"
   },

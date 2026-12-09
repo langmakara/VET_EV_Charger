@@ -24,6 +24,11 @@ export default defineNuxtConfig({
     },
   },
   ssr: false,
+  router: {
+    options: {
+      hashMode: process.env.NUXT_HASH_MODE === "true",
+    },
+  },
   typescript: {
     tsConfig: {
       compilerOptions: {
@@ -81,11 +86,15 @@ export default defineNuxtConfig({
     },
   },
   app: {
-    baseURL: process.env.NUXT_APP_BASE_URL || "/",
+    baseURL: "/",
     head: {
       title: "EV Charger",
       link: [
-        { rel: "icon", type: "image/svg+xml", href: "/images/logo.svg" },
+        {
+          rel: "icon",
+          type: "image/svg+xml",
+          href: process.env.NUXT_APP_BASE_URL === "./" ? "./images/logo.svg" : "/images/logo.svg",
+        },
       ],
       script: [
         {
