@@ -47,7 +47,8 @@
   import { useABAMiniApp } from '@/composables/useNativeBridge'
 
   const { userProfile } = useABAMiniApp()
-  const defaultAvatar = '/vet-ev-charger/images/EVLogo.svg'
+  const { resolveAsset } = useAssetResolver()
+  const defaultAvatar = resolveAsset('/images/EVLogo.svg')
   console.log('User Profile', userProfile.value)
 
   const handleImageError = (event: Event) => {

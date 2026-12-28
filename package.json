@@ -1,6 +1,6 @@
 {
   "name": "vet-ev-charger",
-  "version": "1.00",
+  "version": "1.0.1",
   "type": "module",
   "private": true,
   "scripts": {
@@ -30,6 +30,7 @@
     "swiper": "^14.0.5",
     "vconsole": "^3.15.1",
     "vue": "^3.5.39",
+    "vue-qrcode-reader": "^5.7.3",
     "vue-router": "^5.1.0",
     "vue3-google-map": "^0.27.2",
     "web-bridge-gateway": "^1.0.5"

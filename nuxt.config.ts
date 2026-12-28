@@ -86,7 +86,7 @@ export default defineNuxtConfig({
     },
   },
   app: {
-    baseURL: "/",
+    baseURL: process.env.NUXT_APP_BASE_URL || "/vet-ev-charger/",
     head: {
       title: "EV Charger",
       link: [

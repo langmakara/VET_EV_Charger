@@ -34,11 +34,27 @@ async function handleApplyFilter(filters: StationFilterState) {
   }
 }
 
-// Reactive query parameters for POST /station/list (includes coordinates and distance when filtering)
+// Reactive query parameters for POST /station/list (all filters sent in API payload)
 const queryParams = computed<StationListParams>(() => {
   const params: StationListParams = {
     rowsPerPage: 100
   }
+
+  const { chargerType, availability, distance, province } = activeFilters.value
+
+  // 1. Charger Type: '0' = All, '1' = CCS2 (DC), '2' = GB/T (AC)
+  if (chargerType && chargerType !== '0') {
+    const num = Number(chargerType)
+    if (!isNaN(num)) params.chargerType = num
+  }
+
+  // 2. Availability: '0' = Available now, '1' = Occupied, '2' = Out of order
+  if (availability !== '' && availability != null) {
+    const num = Number(availability)
+    if (!isNaN(num)) params.availability = num
+  }
+
+  // 3. Distance (km) + current location coordinates
   const lat = Number(currentCoordinates.value?.latitude)
   const lng = Number(currentCoordinates.value?.longitude)
   if (!isNaN(lat) && !isNaN(lng) && !(lat === 0 && lng === 0)) {
@@ -46,22 +62,29 @@ const queryParams = computed<StationListParams>(() => {
     params.longs = lng
   }
 
-  const dist = activeFilters.value.distance
-  if (dist && dist !== 'any') {
-    const distNum = Number(dist)
+  if (distance && distance !== 'any') {
+    const distNum = Number(distance)
     if (!isNaN(distNum)) {
       params.distance = distNum
+    }
+  }
+
+  // 4. Province ID
+  if (province && province !== 'All') {
+    const provId = Number(province)
+    if (!isNaN(provId) && provId > 0) {
+      params.provinceId = provId
     }
   }
 
   return params
 })
 
-// Call the infinite query composable to get all stations
+// Call the infinite query composable to get all stations (filtered by backend API)
 const { data: stationPages, fetchNextPage, hasNextPage, isFetchingNextPage } =
   useStationInfinite(queryParams)
 
-// Automatically fetch remaining pages so all stations across the region appear on map
+// Automatically fetch remaining pages so all matching stations appear on map
 watch(
   () => [hasNextPage?.value, isFetchingNextPage.value],
   ([hasMore, isFetching]) => {
@@ -71,92 +94,13 @@ watch(
   }
 )
 
-// Flatten all pagination pages into a single station list
-const rawStations = computed<StationData[]>(() =>
+// Flatten all pagination pages into a single station list (no client-side static filtering)
+const stations = computed<StationData[]>(() =>
   stationPages.value?.pages.flatMap((page) => {
     const res = (page as any)?.data ?? page?.body?.data
     return Array.isArray(res) ? res : (res?.list ?? [])
   }) ?? []
 )
-
-// Haversine distance in km (fallback if backend `value` distance is absent)
-const haversineKm = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
-  const toRad = (deg: number) => (deg * Math.PI) / 180
-  const R = 6371
-  const dLat = toRad(lat2 - lat1)
-  const dLon = toRad(lon2 - lon1)
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2)
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-}
-
-// Apply ModalFilter criteria to the fetched /station/list data
-const stations = computed<StationData[]>(() => {
-  const { chargerType, availability, distance, province } = activeFilters.value
-
-  const userLat = Number(currentCoordinates.value?.latitude) || 11.5564
-  const userLng = Number(currentCoordinates.value?.longitude) || 104.9282
-
-  return rawStations.value.filter((station) => {
-    // 1. Charger Type: '0' = All, '1' = CCS2 (DC), '2' = GB/T (AC)
-    if (chargerType && chargerType !== '0') {
-      const guns = Array.isArray(station.gunInform) ? station.gunInform : []
-      const hasMatchingGun = guns.some((gun) => {
-        const name = String(gun.name || '').toLowerCase()
-        if (chargerType === '1') return name.includes('ccs2') || name.includes('ccs')
-        if (chargerType === '2') return name.includes('gb/t') || name.includes('gbt')
-        return true
-      })
-      if (!hasMatchingGun) return false
-    }
-
-    // 2. Availability: '0' = Available now, '1' = Occupied, '2' = Out of order
-    if (availability) {
-      const availableCount = Number(station.totalChargerAvailable ?? 0)
-      if (availability === '0' && !(station.isOpen === true && availableCount > 0)) {
-        return false
-      }
-      if (availability === '1' && !(station.isOpen === true && availableCount === 0)) {
-        return false
-      }
-      if (availability === '2' && station.isOpen !== false) {
-        return false
-      }
-    }
-
-    // 3. Distance (km): '5', '10', '15', '20', '25', or 'any'
-    if (distance && distance !== 'any') {
-      const maxKm = Number(distance)
-      if (!isNaN(maxKm)) {
-        const backendDist = station.value !== undefined ? Number(station.value) : NaN
-        const distKm = !isNaN(backendDist)
-          ? backendDist
-          : haversineKm(
-              userLat,
-              userLng,
-              Number(station.lats ?? station.lat),
-              Number(station.longs ?? station.lng)
-            )
-        if (isNaN(distKm) || distKm > maxKm) return false
-      }
-    }
-
-    // 4. Province: 'All' or specific province name
-    if (province && province !== 'All') {
-      const target = province.toLowerCase()
-      const stationProvince = String(
-        station.provinceName || station.provinceNameEn || ''
-      ).toLowerCase()
-      const stationAddress = String(station.address || '').toLowerCase()
-      if (!stationProvince.includes(target) && !stationAddress.includes(target)) {
-        return false
-      }
-    }
-
-    return true
-  })
-})
 </script>
 
 <template>

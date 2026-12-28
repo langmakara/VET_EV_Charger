@@ -78,9 +78,13 @@ export interface StationData {
 export interface StationListParams {
   page?: number;
   rowsPerPage?: number;
+  chargerType?: number;
+  availability?: number;
+  searchText?: string;
   lats?: number | string;
   longs?: number | string;
   distance?: number | string;
+  provinceId?: number;
   [key: string]: any;
 }
 

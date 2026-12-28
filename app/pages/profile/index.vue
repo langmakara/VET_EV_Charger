@@ -19,7 +19,8 @@
   import { useABAMiniApp } from '@/composables/useNativeBridge'
   
   const { userProfile } = useABAMiniApp()
-  const defaultAvatar = '/vet-ev-charger/images/EVLogo.svg'
+  const { resolveAsset } = useAssetResolver()
+  const defaultAvatar = resolveAsset('/images/EVLogo.svg')
 
   const handleImageError = (event: Event) => {
     const target = event.target as HTMLImageElement
@@ -86,8 +87,10 @@
         isContactModalOpen.value = true
         break
       case 'privacy':
+        navigateTo({ path: '/terms', query: { type: 'privacy' } })
+        break
       case 'terms':
-        navigateTo('/terms')
+        navigateTo({ path: '/terms', query: { type: 'terms' } })
         break
     }
   }

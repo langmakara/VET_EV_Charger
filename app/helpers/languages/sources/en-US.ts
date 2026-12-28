@@ -7,10 +7,10 @@ export default {
     "setting": "Setting",
     "language": "Language",
     "helpAndPolicies": "Help and Policies",
-    "faq": "FQA",
+    "faq": "FAQ",
     "contactUs": "Contact Us",
     "privacyPolicy": "Privacy Policy",
-    "termsCondition": "Terms Condition",
+    "termsCondition": "Terms & Conditions",
     "chooseLanguage": "Choose Language",
     "appVersion": "App Version 1.0.0"
   },

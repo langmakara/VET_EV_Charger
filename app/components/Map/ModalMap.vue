@@ -1,24 +1,23 @@
 <template>
-  <div class="ion-page">
+  <div class="modal-map-container">
     <ion-content class="map-content" :scroll-y="false">
-      <!-- Top Overlay Container (Close button + Top Search Bar) -->
+      <!-- Top Overlay Container (Top Search Bar + Filter Button) -->
       <div class="top-bar-overlay">
-        <ion-grid>
-          <ion-row>
-            <ion-col size="10">
-              <SearchMap
-                v-model:selectedAddress="selectedAddress"
-                v-model:isGeocoding="isGeocoding"
-                :selected-coords="selectedCoords"
-                @select-location="onLocationSelected"
-                @search-click="onSearchClick"
-              />
-            </ion-col>
-            <ion-col size="2">
-              <IconButton name="filter" color="light" size="md" @click="$emit('filter-click')" />
-            </ion-col>
-          </ion-row>
-        </ion-grid>
+        <SearchMap
+          v-model:selectedAddress="selectedAddress"
+          v-model:isGeocoding="isGeocoding"
+          :selected-coords="selectedCoords"
+          @select-location="onLocationSelected"
+          @search-click="onSearchClick"
+        />
+        <IconButton
+          mode="md"
+          name="filter"
+          color="light"
+          button-size="46px"
+          class="map-filter-btn"
+          @click="$emit('filter-click')"
+        />
       </div>
 
       <!-- Map Container -->
@@ -219,7 +218,9 @@
   )
 
   onIonViewWillLeave(() => {
-    closeStationDetail()
+    isStationModalOpen.value = false
+    isStationDetailOpen.value = false
+    selectedStation.value = null
   })
 
   // Default center: Phnom Penh, Cambodia
@@ -230,6 +231,7 @@
 
   const mapOptions = computed(() => ({
     disableDefaultUI: true,
+    clickableIcons: false,
     mapTypeControl: false,
     fullscreenControl: false,
     zoomControl: false,

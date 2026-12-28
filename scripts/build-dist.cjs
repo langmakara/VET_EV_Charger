@@ -10,7 +10,7 @@ if (args.length > 0) {
   targetVersion = args[0];
 }
 
-console.log(`ENV = PROD`);
+console.log(`ENV = ${process.env.VITE_NODE_ENV || "from .env"}`);
 console.log(`Version = ${targetVersion}`);
 
 async function main() {
@@ -65,7 +65,7 @@ async function main() {
       await new Promise((resolve, reject) => {
         const child = spawn("pnpm", ["run", "generate"], {
           cwd: path.join(__dirname, "../"),
-          env: { ...process.env, VITE_NODE_ENV: "pro", NUXT_APP_BASE_URL: `/` },
+          env: { ...process.env, NUXT_APP_BASE_URL: "./", NUXT_HASH_MODE: "true" },
           shell: true
         });
 

@@ -310,33 +310,36 @@ if (import.meta.client) {
 export function useDeviceLocation() {
   const currentCoordinates = sharedCoordinates
 
-  const triggerHardwareSync = async (timeoutMs = 8000): Promise<ABALocationResponse | null> => {
+  const triggerHardwareSync = async (timeoutMs = 5000): Promise<ABALocationResponse | null> => {
     isHardwareScanning.value = true
     try {
-      // 1. Request current location from device via ABA Native Bridge
-      // This instructs the native container to prompt for user permission and activate GPS.
-      // Once location is ready, the native container pushes the fix to the registered 'getCurrentLocation' event.
-      try {
-        await ABABridgeService.invokeNative('requestCurrentLocation', {})
-      } catch (err) {
-        console.warn('[useDeviceLocation] requestCurrentLocation error:', err)
-      }
-
-      // 2. Wait for native container to push GPS fix via 'getCurrentLocation' listener
       const result = await new Promise<ABALocationResponse | null>((resolve) => {
+        let settled = false
         let timer: ReturnType<typeof setTimeout> | null = null
 
-        const onCoordsReceived: LocationCallback = (coords) => {
+        const finish = (coords: ABALocationResponse | null) => {
+          if (settled) return
+          settled = true
           if (timer) clearTimeout(timer)
+          pendingListeners = pendingListeners.filter((cb) => cb !== onCoordsReceived)
           resolve(coords)
+        }
+
+        const onCoordsReceived: LocationCallback = (coords) => {
+          finish(coords)
         }
 
         pendingListeners.push(onCoordsReceived)
 
         timer = setTimeout(() => {
-          pendingListeners = pendingListeners.filter((cb) => cb !== onCoordsReceived)
-          resolve(sharedCoordinates.value)
+          finish(sharedCoordinates.value)
         }, timeoutMs)
+
+        // Fire-and-forget: ABA API #16 `requestCurrentLocation` has no response callback;
+        // coordinates are pushed asynchronously via `getCurrentLocation`.
+        ABABridgeService.invokeNative('requestCurrentLocation', {}).catch((err) => {
+          console.warn('[useDeviceLocation] requestCurrentLocation error:', err)
+        })
       })
 
       return result || sharedCoordinates.value

@@ -35,7 +35,7 @@
     '/session_summary': 'titles.sessionSummary',
     '/faq': 'titles.faq',
     '/terms': 'titles.terms',
-    '/transactionHistory': 'titles.transactionHistory',
+    '/transactionHistory': 'evCharger.purchaseHistory',
     '/unauthorized': 'titles.unauthorized'
   }
 
@@ -44,14 +44,26 @@
   const normalizePath = (rawPath: string) =>
     rawPath.replace(/^\/vet-ev-charger(?=\/|$)/, '') || '/'
 
-  const updateDynamicTitle = (path?: string) => {
-    const rawPath = path || router.currentRoute.value.path || '/'
+  const updateDynamicTitle = (
+    path?: string,
+    query?: Record<string, any>
+  ) => {
+    const currentRoute = router.currentRoute.value
+    const rawPath = path || currentRoute.path || '/'
+    const activeQuery = query || currentRoute.query || {}
     const normalizedPath = normalizePath(rawPath)
     activeRoutePath = normalizedPath
-    const titleKey =
+
+    let titleKey =
       ROUTE_TITLE_MAP[rawPath] ||
       ROUTE_TITLE_MAP[normalizedPath] ||
       'titles.vetEvCharger'
+
+    if (normalizedPath === '/terms' && activeQuery.type === 'privacy') {
+      titleKey = 'profile.privacyPolicy'
+    } else if (normalizedPath === '/membership' && activeQuery.tab === 'history') {
+      titleKey = 'evCharger.pointHistory'
+    }
 
     const translatedTitle = t(titleKey)
 
@@ -64,8 +76,15 @@
 
   // 1. Update title whenever the route changes
   router.afterEach((to) => {
-    updateDynamicTitle(to.path)
+    updateDynamicTitle(to.path, to.query)
   })
+
+  watch(
+    () => router.currentRoute.value.fullPath,
+    () => {
+      updateDynamicTitle()
+    }
+  )
 
   // 2. Update title when language/locale switches
   watch(locale, () => {

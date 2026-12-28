@@ -597,21 +597,46 @@
     height: 220px;
     background-size: cover;
     background-position: center;
+    overflow: hidden;
+  }
+  .modal-header-image::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, 0.65) 0%,
+      rgba(0, 0, 0, 0.25) 45%,
+      transparent 100%
+    );
+    pointer-events: none;
   }
   .modal-top-bar {
     position: absolute;
     top: 16px;
     left: 16px;
     right: 16px;
+    z-index: 1;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 12px;
   }
   .modal-title-overlay {
-    color: white;
-    font-size: 18px;
+    color: #ffffff;
+    font-size: 16px;
     font-weight: 600;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+    line-height: 1.25;
+    padding: 6px 12px;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.52);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    max-width: calc(100% - 92px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .modal-top-actions {
     display: flex;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
   import { ref, computed, onBeforeUnmount } from 'vue'
   import { useI18n } from 'vue-i18n'
-  import { IonSpinner } from '@ionic/vue'
+  import { IonSpinner, onIonViewDidEnter, onIonViewWillLeave } from '@ionic/vue'
   import CameraComponent from '~/components/Camera/CameraComponent.vue'
   import AlertComponent from '~/components/Modal/AlertComponent.vue'
   import ModalPlug from './modalPlug.vue'
@@ -80,6 +80,18 @@
   const cameraRef = ref<InstanceType<typeof CameraComponent> | null>(null)
 
   let plugTimer: any = null
+
+  // Ionic keeps pages alive, so release and reopen the camera on leave and return
+  onIonViewDidEnter(() => {
+    if (cameraRef.value && !cameraRef.value.isStreaming) {
+      ScanAgain()
+      cameraRef.value.startCamera()
+    }
+  })
+  onIonViewWillLeave(() => {
+    clearTimeout(plugTimer)
+    cameraRef.value?.stopCamera()
+  })
 
   onBeforeUnmount(() => {
     if (plugTimer) clearTimeout(plugTimer)

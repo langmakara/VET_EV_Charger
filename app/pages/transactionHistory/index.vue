@@ -349,6 +349,12 @@
     --background-hover: #ffe4cc;
     --color-hover: #c44e05;
     --background-hover-opacity: 1;
+    --background-activated: #ffe4cc;
+    --background-activated-opacity: 1;
+    --color-activated: #c44e05;
+    --background-focused: #ffe4cc;
+    --background-focused-opacity: 1;
+    --color-focused: #c44e05;
   }
 
   ion-button.tab-btn.active {
@@ -357,6 +363,12 @@
     --background-hover: #ffe4cc;
     --color-hover: #c44e05;
     --background-hover-opacity: 1;
+    --background-activated: #ffe4cc;
+    --background-activated-opacity: 1;
+    --color-activated: #c44e05;
+    --background-focused: #fff3e6;
+    --background-focused-opacity: 1;
+    --color-focused: #df5e0e;
     font-weight: 600;
   }
 </style>

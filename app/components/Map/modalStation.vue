@@ -75,7 +75,8 @@
   )
 
   onIonViewWillLeave(() => {
-    closeStationModal()
+    isStationModalOpen.value = false
+    selectedStation.value = null
   })
 </script>
 
