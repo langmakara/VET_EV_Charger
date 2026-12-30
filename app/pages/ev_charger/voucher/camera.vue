@@ -1,7 +1,14 @@
 <script setup lang="ts">
   import { ref, onBeforeUnmount } from 'vue'
   import { useI18n } from 'vue-i18n'
-  import { IonPage, IonContent, IonSpinner, IonText } from '@ionic/vue'
+  import {
+    IonPage,
+    IonContent,
+    IonSpinner,
+    IonText,
+    onIonViewDidEnter,
+    onIonViewWillLeave
+  } from '@ionic/vue'
   import CameraComponent from '~/components/Camera/CameraComponent.vue'
   import AlertComponent from '~/components/Modal/AlertComponent.vue'
   import IconButton from '~/components/Button/IconButton.vue'
@@ -17,9 +24,11 @@
     isOn: isFlashlightOn,
     toggle: toggleFlashlight,
     turnOff: turnOffFlashlight
-  } = useFlashlight(cameraStream)
+  } = useFlashlight(cameraStream, {
+    onFallbackRestart: () => cameraRef.value?.restartStreamSeamless()
+  })
 
-  function onCameraReady(payload: { stream: MediaStream }) {
+  function onCameraReady(payload: { stream: MediaStream | null }) {
     cameraStream.value = payload.stream
   }
 
@@ -53,11 +62,25 @@
     isNavigating = true
     clearSuccessTimer()
     showAlert.value = false
+    void turnOffFlashlight()
     router.back()
   }
 
+  onIonViewDidEnter(() => {
+    if (cameraRef.value && !cameraRef.value.isStreaming) {
+      ScanAgain()
+      cameraRef.value.startCamera()
+    }
+  })
+
+  onIonViewWillLeave(() => {
+    clearSuccessTimer()
+    void turnOffFlashlight()
+    cameraRef.value?.stopCamera()
+  })
+
   onBeforeUnmount(() => {
-    turnOffFlashlight()
+    void turnOffFlashlight()
     clearSuccessTimer()
   })
 
@@ -182,6 +205,7 @@
   function handleBack() {
     clearSuccessTimer()
     showAlert.value = false
+    void turnOffFlashlight()
     router.back()
   }
 </script>
