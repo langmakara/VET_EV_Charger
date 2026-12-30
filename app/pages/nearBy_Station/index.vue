@@ -6,7 +6,8 @@
     IonSpinner,
     IonText,
     IonInfiniteScroll,
-    IonInfiniteScrollContent
+    IonInfiniteScrollContent,
+    onIonViewWillLeave
   } from '@ionic/vue'
   import { useRoute, useRouter } from 'vue-router'
   import StationCard from '~/components/Card/StationCard.vue'
@@ -100,10 +101,10 @@
     router.push({ hash: '#station-modal' })
   }
 
-  const closeStationModal = () => {
+  const closeStationModal = (reason?: string) => {
     isStationModalOpen.value = false
     selectedStation.value = null
-    if (route.hash === '#station-modal') {
+    if (reason !== 'navigate' && route.hash === '#station-modal') {
       router.back()
     }
   }
@@ -117,6 +118,11 @@
       }
     }
   )
+
+  onIonViewWillLeave(() => {
+    isStationModalOpen.value = false
+    selectedStation.value = null
+  })
 </script>
 
 <template>

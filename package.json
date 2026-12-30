@@ -1,6 +1,6 @@
 {
   "name": "vet-ev-charger",
-  "version": "1.0.1",
+  "version": "1.06",
   "type": "module",
   "private": true,
   "scripts": {

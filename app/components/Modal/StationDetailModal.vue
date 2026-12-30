@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { computed } from 'vue'
+  import { useRoute } from 'vue-router'
   import { useI18n } from 'vue-i18n'
   import { IonModal, IonContent, IonIcon, modalController } from '@ionic/vue'
   import {
@@ -16,6 +17,7 @@
   import IconButton from '~/components/Button/IconButton.vue'
   import AppButton from '~/components/Button/AppButton.vue'
   import { useABAMiniApp } from '~/composables/useNativeBridge'
+  import { useMapFocusStation } from '~/composables/useMapFocusStation'
   import { useFindStationQuery, useAddFavoritesMutation } from '~/composables/queries'
   import type { StationData, StationDetailData } from '~/api/types'
 
@@ -25,7 +27,9 @@
   }>()
 
   const { t } = useI18n()
-  const { openMap, openPhoneCall, openEmail } = useABAMiniApp()
+  const route = useRoute()
+  const { openPhoneCall, openEmail } = useABAMiniApp()
+  const { setMapFocusTarget, startMapFocusLoading } = useMapFocusStation()
 
   const stationId = computed(() => props.station?.id)
 
@@ -38,22 +42,56 @@
     enabled: computed(() => props.isOpen && !!stationId.value)
   })
 
+  const pickValidCoord = (...candidates: any[]): number | null => {
+    for (const val of candidates) {
+      if (val === null || val === undefined || val === '') continue
+      const num = Number(val)
+      if (!isNaN(num) && num !== 0) return num
+    }
+    return null
+  }
+
   // Unwrap array from API response (data: [ StationDetailData ]) and merge with props
   const station = computed<Record<string, any>>(() => {
     const raw = (detailResponse.value as any)?.data ?? detailResponse.value?.body?.data
     const apiDetail = Array.isArray(raw) ? raw[0] : raw
+    const base = props.station || {}
     if (apiDetail) {
-      return { ...props.station, ...apiDetail }
+      const resolvedLat = pickValidCoord(
+        apiDetail.lats,
+        apiDetail.lat,
+        apiDetail.latitude,
+        base.lats,
+        base.lat,
+        base.latitude
+      )
+      const resolvedLng = pickValidCoord(
+        apiDetail.longs,
+        apiDetail.lng,
+        apiDetail.longitude,
+        base.longs,
+        base.lng,
+        base.longitude
+      )
+      return {
+        ...base,
+        ...apiDetail,
+        ...(resolvedLat !== null ? { lats: String(resolvedLat), lat: resolvedLat } : {}),
+        ...(resolvedLng !== null ? { longs: String(resolvedLng), lng: resolvedLng } : {})
+      }
     }
-    return props.station || {}
+    return base
   })
 
   const emit = defineEmits<{
-    (e: 'close'): void
+    (e: 'close', reason?: 'dismiss' | 'navigate'): void
   }>()
 
+  let isNavigatingAway = false
+
   const handleClose = () => {
-    emit('close')
+    if (isNavigatingAway) return
+    emit('close', 'dismiss')
   }
 
   const { mutate: addFavorite, isPending: isAddingFavorite } = useAddFavoritesMutation()
@@ -78,26 +116,90 @@
     })
   }
 
-  const openDirection = () => {
-    const lat = station.value?.lats ?? station.value?.lat ?? station.value?.latitude
-    const lng = station.value?.longs ?? station.value?.lng ?? station.value?.longitude
-    if (lat && lng) {
-      openMap(lat, lng)
+  const openDirection = async () => {
+    const lat = pickValidCoord(
+      station.value?.lats,
+      station.value?.lat,
+      station.value?.latitude,
+      props.station?.lats,
+      props.station?.lat,
+      props.station?.latitude
+    )
+    const lng = pickValidCoord(
+      station.value?.longs,
+      station.value?.lng,
+      station.value?.longitude,
+      props.station?.longs,
+      props.station?.lng,
+      props.station?.longitude
+    )
+    const id = station.value?.id ?? props.station?.id
+    const hasModalHash = route.hash === '#station-modal'
+
+    // Preload target coordinates & loading state synchronously before modal dismiss / route push
+    if (lat !== null && lng !== null) {
+      setMapFocusTarget(station.value, { lat, lng })
+    } else {
+      startMapFocusLoading()
+    }
+
+    isNavigatingAway = true
+    try {
+      try {
+        let topModal = await modalController.getTop()
+        while (topModal) {
+          await topModal.dismiss()
+          topModal = await modalController.getTop()
+        }
+      } catch (err) {
+        console.warn('Failed to dismiss modal:', err)
+      }
+
+      emit('close', 'navigate')
+
+      const query: Record<string, string> = {
+        t: String(Date.now())
+      }
+      if (lat !== null && lng !== null) {
+        query.lat = String(lat)
+        query.lng = String(lng)
+      }
+      if (id != null && id !== '') {
+        query.stationId = String(id)
+      }
+
+      await navigateTo(
+        {
+          path: '/ev_charger/mapStations',
+          query
+        },
+        { replace: hasModalHash }
+      )
+    } finally {
+      isNavigatingAway = false
     }
   }
 
   const handleScanToCharge = async () => {
-    emit('close')
+    const hasModalHash = route.hash === '#station-modal'
+
+    isNavigatingAway = true
     try {
-      let topModal = await modalController.getTop() 
-      while (topModal) {
-        await topModal.dismiss()
-        topModal = await modalController.getTop()
+      try {
+        let topModal = await modalController.getTop()
+        while (topModal) {
+          await topModal.dismiss()
+          topModal = await modalController.getTop()
+        }
+      } catch (err) {
+        console.warn('Failed to dismiss modal:', err)
       }
-    } catch (err) {
-      console.warn('Failed to dismiss modal:', err)
+
+      emit('close', 'navigate')
+      await navigateTo('/qr_scan', { replace: hasModalHash })
+    } finally {
+      isNavigatingAway = false
     }
-    await navigateTo('/qr_scan')
   }
 
   const config = useRuntimeConfig()

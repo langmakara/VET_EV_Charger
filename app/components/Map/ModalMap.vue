@@ -68,6 +68,14 @@
             </div>
           </CustomMarker>
         </GoogleMap>
+
+        <!-- Centered Loading Overlay while focusing on target station location -->
+        <div v-if="showFocusLoading" class="map-focus-loading-overlay">
+          <div class="map-focus-loading-card">
+            <ion-spinner name="crescent" color="primary" class="map-focus-spinner" />
+            <span class="map-focus-loading-text">{{ $t('evCharger.loadingStationLocation') }}</span>
+          </div>
+        </div>
       </div>
 
       <!-- Floating Bottom Card -->
@@ -104,15 +112,17 @@
 
 <script setup lang="ts">
   import { ref, computed, watch, provide } from 'vue'
+  import { useRoute, useRouter } from 'vue-router'
   import { GoogleMap, AdvancedMarker, CustomMarker } from 'vue3-google-map'
 
   import type { StationData } from '~/api/types'
-  import { IonContent, IonSpinner, IonIcon, onIonViewWillLeave } from '@ionic/vue'
+  import { IonContent, IonSpinner, IonIcon, onIonViewDidEnter, onIonViewWillLeave } from '@ionic/vue'
   import { locateOutline } from 'ionicons/icons'
   import SearchMap from './SearchMap.vue'
   import ModalStation from './modalStation.vue'
   import StationDetailModal from '~/components/Modal/StationDetailModal.vue'
   import { useDeviceLocation } from '~/composables/useNativeBridge'
+  import { useMapFocusStation } from '~/composables/useMapFocusStation'
   import IconButton from '../Button/IconButton.vue'
 
   defineEmits<{
@@ -123,6 +133,7 @@
     defineProps<{
       initialAddress?: string
       initialCoords?: { lat: number; lng: number } | null
+      focusKey?: string
       type?: 'pickup' | 'dropoff' | string
       title?: string
       stations?: StationData[] | any[]
@@ -130,6 +141,7 @@
     {
       initialAddress: '',
       initialCoords: null,
+      focusKey: '',
       type: 'pickup',
       title: '',
       stations: () => []
@@ -138,11 +150,14 @@
 
   const config = useRuntimeConfig()
   const apiKey = config.public.googleMapApiKey || import.meta.env.VITE_GOOGLE_MAP_API_KEY
+  const { focusTarget, isFocusingMap, clearMapFocusLoading, clearMapFocusTarget } =
+    useMapFocusStation()
 
-  // Normalize stations from props to ensure valid lat & lng for markers
+  // Normalize stations from props to ensure valid lat & lng for markers,
+  // and immediately include the clicked focusTarget station while /station/list is still loading
   const stations = computed(() => {
     const rawList = (props.stations || []) as StationData[]
-    return rawList
+    const normalized = rawList
       .map((station) => {
         const rawLat = (station as any).lat ?? station.lats
         const rawLng = (station as any).lng ?? station.longs
@@ -164,6 +179,32 @@
         }
       })
       .filter((s): s is NonNullable<typeof s> => s !== null)
+
+    const target = focusTarget.value
+    if (
+      target &&
+      !isNaN(target.lat) &&
+      !isNaN(target.lng) &&
+      !(target.lat === 0 && target.lng === 0)
+    ) {
+      const exists =
+        target.id != null && normalized.some((s) => String(s.id) === String(target.id))
+      if (!exists) {
+        normalized.push({
+          ...(target.station || {}),
+          id: target.id ?? 'focus-target',
+          name: target.name || target.station?.name || '',
+          lat: target.lat,
+          lng: target.lng,
+          lats: String(target.lat),
+          longs: String(target.lng),
+          isOpen: target.isOpen ?? true,
+          status: target.status || 'Open'
+        } as any)
+      }
+    }
+
+    return normalized
   })
 
   const mapRef = ref<InstanceType<typeof GoogleMap> | null>(null)
@@ -195,10 +236,10 @@
     router.push({ hash: '#station-modal' })
   }
 
-  const closeStationDetail = () => {
+  const closeStationDetail = (reason?: string) => {
     isStationDetailOpen.value = false
     selectedStation.value = null
-    if (route.hash === '#station-modal' && !route.path.includes('/qr_scan')) {
+    if (reason !== 'navigate' && route.hash === '#station-modal' && !route.path.includes('/qr_scan')) {
       router.back()
     }
   }
@@ -221,13 +262,27 @@
     isStationModalOpen.value = false
     isStationDetailOpen.value = false
     selectedStation.value = null
+    clearFocusTimers()
+    clearMapFocusTarget()
   })
 
-  // Default center: Phnom Penh, Cambodia
-  const center = ref<{ lat: number; lng: number }>(
-    props.initialCoords || { lat: 11.5564, lng: 104.9282 }
+  const isWaitingForTargetCoords = computed(() =>
+    Boolean(route.query.stationId && !props.initialCoords && !focusTarget.value)
   )
-  const zoom = ref<number>(14)
+
+  const showFocusLoading = computed(
+    () => isFocusingMap.value || isWaitingForTargetCoords.value
+  )
+
+  // Default center: Phnom Penh, Cambodia
+  const STATION_FOCUS_ZOOM = 16
+  const initialTargetCoords =
+    props.initialCoords ||
+    (focusTarget.value ? { lat: focusTarget.value.lat, lng: focusTarget.value.lng } : null)
+  const center = ref<{ lat: number; lng: number }>(
+    initialTargetCoords || { lat: 11.5564, lng: 104.9282 }
+  )
+  const zoom = ref<number>(initialTargetCoords ? STATION_FOCUS_ZOOM : 14)
 
   const mapOptions = computed(() => ({
     disableDefaultUI: true,
@@ -313,6 +368,116 @@
     await fetchAddress(lat, lng)
   }
 
+  let pendingUserLocate = false
+  let quickSyncTimer: ReturnType<typeof setTimeout> | null = null
+  let postFocusTimer: ReturnType<typeof setTimeout> | null = null
+  let focusLoadingSafetyTimer: ReturnType<typeof setTimeout> | null = null
+
+  function clearFocusTimers() {
+    if (quickSyncTimer) {
+      clearTimeout(quickSyncTimer)
+      quickSyncTimer = null
+    }
+    if (postFocusTimer) {
+      clearTimeout(postFocusTimer)
+      postFocusTimer = null
+    }
+    if (focusLoadingSafetyTimer) {
+      clearTimeout(focusLoadingSafetyTimer)
+      focusLoadingSafetyTimer = null
+    }
+  }
+
+  function snapMapCamera(lat: number, lng: number) {
+    const mapInstance = mapRef.value?.map
+    const api = mapRef.value?.api
+    if (!mapInstance) return
+
+    try {
+      api?.event?.trigger?.(mapInstance, 'resize')
+    } catch {}
+
+    if (typeof mapInstance.setCenter === 'function') {
+      mapInstance.setCenter({ lat, lng })
+    } else if (typeof mapInstance.panTo === 'function') {
+      mapInstance.panTo({ lat, lng })
+    }
+
+    if (typeof mapInstance.setZoom === 'function') {
+      mapInstance.setZoom(STATION_FOCUS_ZOOM)
+    }
+  }
+
+  function scheduleFocusLoadingDismiss() {
+    if (focusLoadingSafetyTimer) clearTimeout(focusLoadingSafetyTimer)
+
+    const mapInstance = mapRef.value?.map
+    const api = mapRef.value?.api
+
+    if (mapRef.value?.ready && mapInstance) {
+      try {
+        api?.event?.addListenerOnce?.(mapInstance, 'idle', () => {
+          clearMapFocusLoading()
+          if (focusLoadingSafetyTimer) {
+            clearTimeout(focusLoadingSafetyTimer)
+            focusLoadingSafetyTimer = null
+          }
+        })
+      } catch {}
+      // Max 900ms after camera snap so slow satellite tiles never hold the spinner
+      focusLoadingSafetyTimer = setTimeout(() => {
+        clearMapFocusLoading()
+      }, 900)
+    } else {
+      // Waiting for Google Maps SDK to finish initializing
+      focusLoadingSafetyTimer = setTimeout(() => {
+        clearMapFocusLoading()
+      }, 4000)
+    }
+  }
+
+  function focusStationLocation(coords: { lat: number; lng: number } | null | undefined) {
+    if (!coords) return
+    const lat = Number(coords.lat)
+    const lng = Number(coords.lng)
+    if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) return
+
+    pendingUserLocate = false
+    clearFocusTimers()
+
+    // Instant camera snap + marker update without waiting on geocoder network call
+    void applyLocationToMap(lat, lng, undefined, { instant: true })
+
+    // Re-verify center during and right after Ionic page slide transition
+    quickSyncTimer = setTimeout(() => {
+      snapMapCamera(lat, lng)
+    }, 80)
+
+    postFocusTimer = setTimeout(() => {
+      snapMapCamera(lat, lng)
+      scheduleFocusLoadingDismiss()
+    }, 220)
+
+    scheduleFocusLoadingDismiss()
+  }
+
+  onIonViewDidEnter(() => {
+    if (props.initialCoords) {
+      focusStationLocation(props.initialCoords)
+    }
+  })
+
+  // Re-center and zoom whenever target station coordinates or focusKey changes
+  watch(
+    () => [props.initialCoords?.lat, props.initialCoords?.lng, props.focusKey] as const,
+    ([lat, lng]) => {
+      if (lat != null && lng != null && !isNaN(lat) && !isNaN(lng) && !(lat === 0 && lng === 0)) {
+        focusStationLocation({ lat, lng })
+      }
+    },
+    { immediate: true }
+  )
+
   // Once the GoogleMap component reports ready, set up initial location/address if needed
   watch(
     () => mapRef.value?.ready,
@@ -320,12 +485,11 @@
       if (!ready) return
 
       try {
-        if (props.initialCoords) {
-          center.value = props.initialCoords
-          selectedCoords.value = props.initialCoords
-          if (!selectedAddress.value) {
-            await fetchAddress(props.initialCoords.lat, props.initialCoords.lng)
-          }
+        const targetCoords =
+          props.initialCoords ||
+          (focusTarget.value ? { lat: focusTarget.value.lat, lng: focusTarget.value.lng } : null)
+        if (targetCoords) {
+          focusStationLocation(targetCoords)
           return
         }
 
@@ -363,12 +527,25 @@
     updateMarker(lat, lng)
   }
 
-  async function applyLocationToMap(lat: number, lng: number, accuracy?: number) {
+  async function applyLocationToMap(
+    lat: number,
+    lng: number,
+    accuracy?: number,
+    options?: { instant?: boolean }
+  ) {
     if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) return
 
     lastAccuracyMeters.value = accuracy ?? null
     center.value = { lat, lng }
-    zoom.value = 16
+    zoom.value = STATION_FOCUS_ZOOM
+    selectedCoords.value = { lat, lng }
+
+    if (options?.instant) {
+      snapMapCamera(lat, lng)
+      // Reverse-geocode in background so camera jump is never blocked by network latency
+      void fetchAddress(lat, lng)
+      return
+    }
 
     const mapInstance = mapRef.value?.map
     if (mapInstance) {
@@ -376,26 +553,30 @@
         mapInstance.panTo({ lat, lng })
       }
       if (typeof mapInstance.setZoom === 'function') {
-        mapInstance.setZoom(16)
+        mapInstance.setZoom(STATION_FOCUS_ZOOM)
       }
     }
 
-    await updateMarker(lat, lng)
+    void fetchAddress(lat, lng)
   }
 
-  // Watch for asynchronous coordinates returned by the native device hardware
+  // Watch for asynchronous coordinates returned by the native device hardware (only when user requested Find Current Location)
   watch(
     () => currentCoordinates.value,
     async (coords) => {
-      if (!coords) return
+      if (!pendingUserLocate || !coords) return
       const lat = Number(coords.latitude)
       const lng = Number(coords.longitude)
-      await applyLocationToMap(lat, lng, coords.accuracy)
+      if (!isNaN(lat) && !isNaN(lng) && !(lat === 0 && lng === 0)) {
+        pendingUserLocate = false
+        await applyLocationToMap(lat, lng, coords.accuracy)
+      }
     }
   )
 
   async function selectCurrentLocation() {
     try {
+      pendingUserLocate = true
       // Trigger hardware sync via useDeviceLocation (requestCurrentLocation)
       const coords = await triggerHardwareSync()
 
@@ -404,12 +585,21 @@
       if (targetCoords) {
         const lat = Number(targetCoords.latitude)
         const lng = Number(targetCoords.longitude)
-        await applyLocationToMap(lat, lng, targetCoords.accuracy)
+        if (!isNaN(lat) && !isNaN(lng) && !(lat === 0 && lng === 0)) {
+          pendingUserLocate = false
+          await applyLocationToMap(lat, lng, targetCoords.accuracy)
+        }
       }
     } catch (err: any) {
+      pendingUserLocate = false
       console.error('selectCurrentLocation failed:', err)
     }
   }
+
+  defineExpose({
+    applyLocationToMap,
+    focusStationLocation
+  })
 
   function onLocationSelected(payload: { lat: number; lng: number; address: string }) {
     lastAccuracyMeters.value = null

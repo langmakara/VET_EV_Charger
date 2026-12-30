@@ -258,6 +258,7 @@ export default {
     "failedLoadFavorites": "Failed to load favorite stations.",
     "noFavoritesFound": "No favorite stations found.",
     "loadingMoreStations": "Loading more stations...",
+    "loadingStationLocation": "Loading station location...",
     "chargerType": "Charger Type",
     "availability": "Availability",
     "distance": "Distance",

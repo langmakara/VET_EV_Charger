@@ -403,10 +403,10 @@
     router.push({ hash: '#station-modal' })
   }
 
-  const closeStationModal = () => {
+  const closeStationModal = (reason?: string) => {
     isStationModalOpen.value = false
     selectedStation.value = null
-    if (route.hash === '#station-modal') {
+    if (reason !== 'navigate' && route.hash === '#station-modal') {
       router.back()
     }
   }
@@ -422,7 +422,8 @@
   )
 
   onIonViewWillLeave(() => {
-    closeStationModal()
+    isStationModalOpen.value = false
+    selectedStation.value = null
   })
 </script>
 

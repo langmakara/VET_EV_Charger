@@ -52,9 +52,13 @@
     router.push({ hash: '#station-modal' })
   }
 
-  const closeStationModal = () => {
+  const closeStationModal = (reason?: string) => {
     isStationModalOpen.value = false
     selectedStation.value = null
+    if (reason === 'navigate') {
+      emit('close')
+      return
+    }
     if (route.hash === '#station-modal' && !route.path.includes('/qr_scan')) {
       router.back()
     }

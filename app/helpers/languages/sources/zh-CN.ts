@@ -217,6 +217,7 @@ export default {
     "failedLoadFavorites": "加载收藏站点失败。",
     "noFavoritesFound": "未找到收藏站点。",
     "loadingMoreStations": "正在加载更多站点...",
+    "loadingStationLocation": "正在加载站点位置...",
     "chargerType": "充电桩类型",
     "availability": "状态",
     "distance": "距离",

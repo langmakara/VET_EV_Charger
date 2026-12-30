@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { IonPage } from '@ionic/vue'
+import { useRoute } from 'vue-router'
+import { IonPage, onIonViewDidEnter, onIonViewWillLeave } from '@ionic/vue'
 import ModalMap from '~/components/Map/ModalMap.vue'
 import ModalFilter, { type StationFilterState } from './modalFilter.vue'
 import { useStationInfinite } from '~/composables/queries'
 import { useDeviceLocation } from '~/composables/useNativeBridge'
+import { useMapFocusStation } from '~/composables/useMapFocusStation'
 import type { StationData, StationListParams } from '~/api/types'
 
+const route = useRoute()
 const isFilterOpen = ref(false)
+const modalMapRef = ref<InstanceType<typeof ModalMap> | null>(null)
 const { currentCoordinates, triggerHardwareSync } = useDeviceLocation()
+const { focusTarget, isFocusingMap, clearMapFocusTarget } = useMapFocusStation()
 
 const activeFilters = ref<StationFilterState>({
   chargerType: '',
@@ -101,13 +106,75 @@ const stations = computed<StationData[]>(() =>
     return Array.isArray(res) ? res : (res?.list ?? [])
   }) ?? []
 )
+
+const initialCoords = computed<{ lat: number; lng: number } | null>(() => {
+  // 1. Instant in-memory target set by StationDetailModal before navigation (0ms)
+  const target = focusTarget.value
+  const hasFocusIntent = Boolean(
+    isFocusingMap.value || route.query.stationId || (route.query.lat && route.query.lng)
+  )
+  if (
+    hasFocusIntent &&
+    target &&
+    (!route.query.stationId || String(target.id) === String(route.query.stationId)) &&
+    !isNaN(target.lat) &&
+    !isNaN(target.lng) &&
+    !(target.lat === 0 && target.lng === 0)
+  ) {
+    return { lat: target.lat, lng: target.lng }
+  }
+
+  // 2. Route query coordinates
+  const rawLat = route.query.lat
+  const rawLng = route.query.lng
+  if (rawLat !== undefined && rawLat !== '' && rawLng !== undefined && rawLng !== '') {
+    const lat = Number(rawLat)
+    const lng = Number(rawLng)
+    if (!isNaN(lat) && !isNaN(lng) && !(lat === 0 && lng === 0)) {
+      return { lat, lng }
+    }
+  }
+
+  // 3. Fallback: look up station coordinates by stationId from loaded stations list
+  const targetId = route.query.stationId
+  if (targetId !== undefined && targetId !== '') {
+    const matched = stations.value.find((s) => String(s.id) === String(targetId))
+    if (matched) {
+      const sLat = Number((matched as any).lat ?? matched.lats)
+      const sLng = Number((matched as any).lng ?? matched.longs)
+      if (!isNaN(sLat) && !isNaN(sLng) && !(sLat === 0 && sLng === 0)) {
+        return { lat: sLat, lng: sLng }
+      }
+    }
+  }
+
+  return null
+})
+
+const focusKey = computed(
+  () =>
+    `${focusTarget.value?.timestamp ?? ''}_${route.query.stationId ?? ''}_${route.query.lat ?? ''}_${route.query.lng ?? ''}_${route.query.t ?? ''}`
+)
+
+onIonViewDidEnter(() => {
+  if (initialCoords.value) {
+    modalMapRef.value?.focusStationLocation(initialCoords.value)
+  }
+})
+
+onIonViewWillLeave(() => {
+  clearMapFocusTarget()
+})
 </script>
 
 <template>
   <ion-page>
     <ModalMap
+      ref="modalMapRef"
       class="map-page"
       :stations="stations"
+      :initial-coords="initialCoords"
+      :focus-key="focusKey"
       @filter-click="handleFilterClick"
     />
     <ModalFilter

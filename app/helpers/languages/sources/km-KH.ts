@@ -231,6 +231,7 @@ export default {
     "failedLoadFavorites": "មិនអាចទាញយកស្ថានីយដែលចូលចិត្តបានទេ។",
     "noFavoritesFound": "រកមិនឃើញស្ថានីយដែលចូលចិត្តទេ។",
     "loadingMoreStations": "កំពុងផ្ទុកស្ថានីយបន្ថែម...",
+    "loadingStationLocation": "កំពុងស្វែងរកទីតាំងស្ថានីយ...",
     "chargerType": "ប្រភេទក្បាលសាក",
     "availability": "ភាពទំនេរ",
     "distance": "ចម្ងាយ",
